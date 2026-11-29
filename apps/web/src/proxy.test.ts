@@ -18,6 +18,13 @@ describe("protectRequest", () => {
     expect(response?.headers.get("location")).toBe("https://app.example/login");
   });
 
+  it("preserves the browser host and port when Next normalizes the request URL to localhost", async () => {
+    const response = await protectRequest(new Request("http://localhost:3001/sites", {
+      headers: { host: "192.168.12.195:3001", "x-forwarded-host": "other.example" },
+    }), {} as AuthStore);
+    expect(response?.headers.get("location")).toBe("http://192.168.12.195:3001/login");
+  });
+
   it("registers both workspace pages and the site creation endpoint as protected", () => {
     expect(config.matcher).toEqual(["/sites/:path*", "/api/sites/:path*"]);
   });

@@ -8,7 +8,11 @@ export async function protectRequest(request: Request, store: AuthStore): Promis
     return null;
   } catch (error) {
     if (error instanceof AuthenticationRequired) {
-      return Response.redirect(new URL(error.location, request.url), 307);
+      // Next.js requires an absolute Location from its proxy adapter.
+      const origin = new URL(request.url);
+      const host = request.headers.get("host");
+      if (host && /^(?:[\w.-]+|\[[\da-f:.]+\])(?::\d{1,5})?$/i.test(host)) origin.host = host;
+      return Response.redirect(new URL(error.location, origin), 307);
     }
     throw error;
   }

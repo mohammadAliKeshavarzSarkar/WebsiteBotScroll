@@ -18,7 +18,7 @@ describe("POST /api/sites", () => {
     const response = await createSite(request, { authStore: authStore(true), sites: { create } });
 
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("https://app.example/sites?created=1");
+    expect(response.headers.get("location")).toBe("/sites?created=1");
     expect(create).toHaveBeenCalledWith({ organizationId: "org-1", name: "Main site", origin: "https://example.com" });
   });
 
@@ -26,7 +26,7 @@ describe("POST /api/sites", () => {
     const create = vi.fn();
     const response = await createSite(new Request("https://app.example/api/sites", { method: "POST", body: new URLSearchParams({ name: "Site", origin: "https://example.com" }) }), { authStore: authStore(false), sites: { create } });
     expect(response.status).toBe(303);
-    expect(response.headers.get("location")).toBe("https://app.example/login");
+    expect(response.headers.get("location")).toBe("/login");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -34,7 +34,7 @@ describe("POST /api/sites", () => {
     const create = vi.fn();
     const request = new Request("https://app.example/api/sites", { method: "POST", headers: { cookie: "website_bot_scroll_session=token" }, body: new URLSearchParams({ name: "Site", origin: "example.com/docs" }) });
     const response = await createSite(request, { authStore: authStore(true), sites: { create } });
-    const location = new URL(response.headers.get("location")!);
+    const location = new URL(response.headers.get("location")!, "https://app.example");
     expect(response.status).toBe(303);
     expect(location.pathname).toBe("/sites");
     expect(location.searchParams.get("error")).toContain("absolute HTTP(S) URL");
@@ -51,7 +51,7 @@ describe("POST /api/sites", () => {
 
     expect(location).not.toContain("private-user");
     expect(location).not.toContain("private-password");
-    expect(new URL(location).searchParams.get("origin")).toBe("");
+    expect(new URL(location, "https://app.example").searchParams.get("origin")).toBe("");
     expect(create).not.toHaveBeenCalled();
   });
 
@@ -59,7 +59,7 @@ describe("POST /api/sites", () => {
     const create = vi.fn(async () => { throw Object.assign(new Error("Unique constraint"), { code: "P2002" }); });
     const request = new Request("https://app.example/api/sites", { method: "POST", headers: { cookie: "website_bot_scroll_session=token" }, body: new URLSearchParams({ name: "Docs", origin: "https://Example.com/docs" }) });
     const response = await createSite(request, { authStore: authStore(true), sites: { create } });
-    const location = new URL(response.headers.get("location")!);
+    const location = new URL(response.headers.get("location")!, "https://app.example");
 
     expect(response.status).toBe(303);
     expect(location.searchParams.get("error")).toBe("This website is already registered");

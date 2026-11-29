@@ -1,5 +1,6 @@
 import { InvalidCredentials, loginOwner, type AuthStore } from "../../../../lib/auth";
 import { getAuthStore } from "../../../../lib/server-auth-store";
+import { redirectWithinSite } from "../../../../lib/same-origin-redirect";
 
 export async function handleLogin(request: Request, store: AuthStore): Promise<Response> {
   const form = await request.formData();
@@ -10,14 +11,11 @@ export async function handleLogin(request: Request, store: AuthStore): Promise<R
   }
 
   try {
-    const session = await loginOwner({ email, password }, store);
-    return new Response(null, {
-      status: 303,
-      headers: {
-        location: new URL("/sites", request.url).toString(),
-        "set-cookie": session.cookie,
-      },
-    });
+    const plainHttpDev = process.env.NODE_ENV === "development" && new URL(request.url).protocol === "http:";
+    const session = await loginOwner({ email, password }, store, undefined, { secureCookie: !plainHttpDev });
+    const response = redirectWithinSite("/sites");
+    response.headers.set("Set-Cookie", session.cookie);
+    return response;
   } catch (error) {
     if (error instanceof InvalidCredentials) {
       return Response.json({ error: error.message }, { status: 401 });

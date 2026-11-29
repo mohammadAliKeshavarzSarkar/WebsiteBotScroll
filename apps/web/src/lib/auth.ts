@@ -57,6 +57,7 @@ export async function loginOwner(
   credentials: { email: string; password: string },
   store: AuthStore,
   now = new Date(),
+  { secureCookie = true }: { secureCookie?: boolean } = {},
 ): Promise<{ token: string; digest: string; cookie: string }> {
   const user = await store.findUserByEmail(credentials.email.trim().toLowerCase());
   if (!user || !(await verify(user.passwordHash, credentials.password))) {
@@ -76,7 +77,7 @@ export async function loginOwner(
   return {
     token,
     digest,
-    cookie: `${SESSION_COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`,
+    cookie: `${SESSION_COOKIE}=${token}; Path=/; HttpOnly${secureCookie ? "; Secure" : ""}; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`,
   };
 }
 
