@@ -1,15 +1,18 @@
-import type { OwnerDeclarationScope, WorkspaceCrawlRun } from "@website-bot-scroll/db/site-workspace";
+import type { OwnerDeclarationScope, WorkspaceCrawlHistoryItem, WorkspaceCrawlRun } from "@website-bot-scroll/db/site-workspace";
 import { CrawlSummary } from "./crawl-summary";
+import { CrawlComparisonView, CrawlHistory, type CrawlComparison } from "./crawl-history";
 
 type SiteSummary = { id: string; name: string; origin: string };
 type AuthorizationSummary = { id: string; description: string; scope: OwnerDeclarationScope; createdAt: Date };
 type Feedback = { authorized?: boolean; error?: string };
 
-export function SiteDetailView({ site, authorization, latestRun, selectedRun = latestRun, feedback = {} }: {
+export function SiteDetailView({ site, authorization, latestRun, selectedRun = latestRun, history = [], comparison, feedback = {} }: {
   site: SiteSummary;
   authorization: AuthorizationSummary | null;
   latestRun: WorkspaceCrawlRun | null;
   selectedRun?: WorkspaceCrawlRun | null;
+  history?: WorkspaceCrawlHistoryItem[];
+  comparison?: CrawlComparison;
   feedback?: Feedback;
 }) {
   const activeRun = latestRun?.status === "PENDING" || latestRun?.status === "RUNNING";
@@ -30,5 +33,7 @@ export function SiteDetailView({ site, authorization, latestRun, selectedRun = l
         {authorization ? activeRun ? <p className="muted-copy">{showingHistory ? "A newer crawl is active for this website." : "The summary updates automatically while this tab is visible."}</p> : <details className="crawl-result-details" open={!latestRun}><summary>{latestRun ? "Configure another crawl" : "Configure your first crawl"}</summary><form className="site-form crawl-form" method="post" action={`/api/sites/${site.id}/crawl`}><label>Maximum pages<input name="maxPages" type="number" min="1" max="100" step="1" defaultValue="25" required /></label><label>Maximum depth<input name="maxDepth" type="number" min="0" max="3" step="1" defaultValue="1" required /></label><label>Maximum duration (seconds)<input name="maxDurationSeconds" type="number" min="10" max="300" step="1" defaultValue="60" required /></label><p className="field-help">Each response is limited to 5 MiB. The registered host is the only allowed scope.</p><button className="button button-primary form-submit" type="submit">Start crawl</button></form></details> : null}
       </section>
     </div>
+    {comparison && selectedRun ? <CrawlComparisonView comparison={comparison} selected={selectedRun} /> : null}
+    <CrawlHistory siteId={site.id} history={history} selected={selectedRun} />
   </main>;
 }

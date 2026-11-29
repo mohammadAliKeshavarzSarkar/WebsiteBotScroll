@@ -5,7 +5,7 @@ import type { WorkspaceCrawlRun } from "@website-bot-scroll/db/site-workspace";
 import SiteDetailPage from "./page";
 
 Object.assign(globalThis, { React });
-const repository = vi.hoisted(() => ({ get: vi.fn(), getCrawlRun: vi.fn() }));
+const repository = vi.hoisted(() => ({ get: vi.fn(), getCrawlRun: vi.fn(), getCrawlPages: vi.fn(), listCrawlHistory: vi.fn() }));
 vi.mock("next/headers", () => ({ headers: async () => new Headers() }));
 vi.mock("next/navigation", () => ({
   notFound: () => { throw new Error("Report not found"); },
@@ -28,8 +28,8 @@ const latestRun: WorkspaceCrawlRun = {
   coverage: { discovered: 2, attempted: 1, collected: 1, failed: 0, unattempted: 1 },
 };
 
-function page(run?: string) {
-  return SiteDetailPage({ params: Promise.resolve({ siteId: site.id }), searchParams: Promise.resolve(run === undefined ? {} : { run }) });
+function page(run?: string, compare?: string) {
+  return SiteDetailPage({ params: Promise.resolve({ siteId: site.id }), searchParams: Promise.resolve({ run, compare }) });
 }
 
 beforeEach(() => {
@@ -39,6 +39,7 @@ beforeEach(() => {
     scope: { seed_urls: ["https://example.com/"], allowed_hosts: ["example.com"], include_patterns: [], exclude_patterns: [] },
   } });
   repository.getCrawlRun.mockResolvedValue(olderRun);
+  repository.listCrawlHistory.mockResolvedValue([]);
 });
 
 describe("crawl report links", () => {
@@ -63,5 +64,24 @@ describe("crawl report links", () => {
     const html = renderToStaticMarkup(await page(latestRun.id));
     expect(html).toContain("1 of 2 pages collected");
     expect(repository.getCrawlRun).not.toHaveBeenCalled();
+  });
+
+  it("shows comparison differences and requests pages for the two selected reports only", async () => {
+    const current = { ...latestRun, status: "COMPLETED", reportSaved: true };
+    repository.get.mockResolvedValue({ site, authorization: null, latestRun: current });
+    repository.listCrawlHistory.mockResolvedValue([
+      { ...current, collected: 2 },
+      { ...olderRun, collected: 1 },
+    ]);
+    repository.getCrawlPages.mockResolvedValueOnce([{ url: "https://example.com/about", statusCode: 200 }])
+      .mockResolvedValueOnce([{ url: "https://example.com/about", statusCode: 404 }, { url: "https://example.com/new", statusCode: 200 }]);
+    const html = renderToStaticMarkup(await page(current.id, olderRun.id));
+    expect(html).toContain("Crawl history");
+    expect(html).toContain("Compare crawl reports");
+    expect(html).toContain("Comparison HTTP 200, this report HTTP 404");
+    expect(html).toContain("https://example.com/new");
+    expect(html).toContain(`view=csv`);
+    expect(repository.getCrawlPages).toHaveBeenCalledWith("org-1", site.id, olderRun.id);
+    expect(repository.getCrawlPages).toHaveBeenCalledWith("org-1", site.id, current.id);
   });
 });

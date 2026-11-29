@@ -194,6 +194,11 @@ describeDatabase("SiteWorkspaceRepository", () => {
     });
     await expect(workspace.getCrawlRun(ownerOrganizationId, siteId(randomUUID()), olderRunId)).resolves.toBeNull();
     await expect(workspace.getCrawlRun(organizationId(randomUUID()), ownerSiteId, olderRunId)).resolves.toBeNull();
+    await expect(workspace.listCrawlHistory(ownerOrganizationId, ownerSiteId)).resolves.toMatchObject([
+      { id: latestRunId, collected: 1, reportSaved: false },
+      { id: olderRunId, collected: 0, reportSaved: false },
+    ]);
+    await expect(workspace.listCrawlHistory(organizationId(randomUUID()), ownerSiteId)).resolves.toEqual([]);
   });
 
   it("only serves page details for a saved report owned by the requested site and tenant", async () => {

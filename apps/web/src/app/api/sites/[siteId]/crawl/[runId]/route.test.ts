@@ -16,6 +16,7 @@ function setup() {
   const workspace = {
     getCrawlProgress: vi.fn().mockResolvedValue(progress),
     getCrawlPages: vi.fn().mockResolvedValue([{ url: "https://example.com/about", statusCode: 200 }]),
+    getCrawlRun: vi.fn().mockResolvedValue({ id: run, reportSaved: true, status: "PARTIAL", stopReason: "rate_limited", coverage: progress.coverage }),
   };
   return { authStore, workspace };
 }
@@ -51,5 +52,19 @@ describe("crawl report reads", () => {
     expect(dependencies.workspace.getCrawlProgress).not.toHaveBeenCalled();
     dependencies.workspace.getCrawlPages.mockResolvedValueOnce(null);
     expect((await readCrawl(request("?view=pages"), site, run, dependencies)).status).toBe(404);
+  });
+
+  it("downloads a private CSV for a saved report and rejects an unfinished run", async () => {
+    const dependencies = setup();
+    const response = await readCrawl(request("?view=csv"), site, run, dependencies);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Disposition")).toBe(`attachment; filename="crawl-${run}.csv"`);
+    expect(response.headers.get("Cache-Control")).toBe("private, no-store");
+    const csv = await response.text();
+    expect(csv).toContain('"PARTIAL","rate_limited"');
+    expect(csv).toContain('"https://example.com/about","200"');
+    dependencies.workspace.getCrawlRun.mockResolvedValueOnce({ reportSaved: false });
+    expect((await readCrawl(request("?view=csv"), site, run, dependencies)).status).toBe(404);
+    expect(dependencies.workspace.getCrawlPages).toHaveBeenCalledOnce();
   });
 });

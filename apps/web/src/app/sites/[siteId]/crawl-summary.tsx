@@ -3,11 +3,7 @@
 import type { WorkspaceCrawlRun } from "@website-bot-scroll/db/site-workspace";
 import { useCrawlProgress } from "./crawl-refresh";
 import { CollectedPages } from "./collected-pages";
-
-const runLabels: Record<WorkspaceCrawlRun["status"], string> = {
-  PENDING: "Queued", RUNNING: "Crawling", COMPLETED: "Crawl complete",
-  PARTIAL: "Crawl finished with limitations", FAILED: "Crawl failed", CANCELLED: "Crawl cancelled",
-};
+import { crawlStatusLabels, unattemptedPages } from "../../../lib/crawl-report";
 
 const stopMessages: Record<string, string> = {
   frontier_exhausted: "Finished checking the pages found within this crawl’s scope.",
@@ -20,6 +16,12 @@ const stopMessages: Record<string, string> = {
 };
 
 const completionDate = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const coverageAdvice: Record<string, string> = {
+  page_limit_reached: "To check more of these URLs, use a higher page limit on a future crawl.",
+  duration_limit_reached: "To give a future crawl more time, increase the duration limit.",
+  robots_disallowed: "If you manage the site, check its robots.txt rules for the pages you expected to see.",
+  frontier_checkpoint_missing: "Start a new crawl if you need coverage of URLs the interrupted crawl couldn’t recover.",
+};
 
 function formatDuration(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
@@ -47,8 +49,9 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
   const duration = startedAt && finishedAt ? formatDuration(finishedAt.getTime() - startedAt.getTime()) : null;
   const queueWait = startedAt ? formatDuration(startedAt.getTime() - run.createdAt.getTime()) : null;
   const saving = run.status === "RUNNING" && run.stopReason !== null;
-  const notAttempted = coverage.unattempted ?? Math.max(0, coverage.discovered - coverage.attempted);
+  const notAttempted = unattemptedPages(coverage);
   const reason = run.stopReason && Object.hasOwn(stopMessages, run.stopReason) ? stopMessages[run.stopReason] : null;
+  const advice = run.stopReason && Object.hasOwn(coverageAdvice, run.stopReason) ? coverageAdvice[run.stopReason] : null;
   const metrics = [
     { label: "Pages collected", value: coverage.collected },
     { label: "Pages failed", value: coverage.failed },
@@ -57,7 +60,7 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
   ];
   return <>
     <div className="crawl-outcome" data-outcome={run.status.toLowerCase()} role="status">
-      <h3><span className="crawl-outcome-dot" aria-hidden="true" />{saving ? "Saving results" : runLabels[run.status]}</h3>
+      <h3><span className="crawl-outcome-dot" aria-hidden="true" />{saving ? "Saving results" : crawlStatusLabels[run.status]}</h3>
       {saving ? <p>Page collection has ended. The worker is saving the crawl report.</p>
         : reason || run.status === "PENDING" ? <p>{reason ?? "Waiting for a crawl worker. The time limit starts when the crawl begins."}</p> : null}
       {!saving && run.stopReason === "rate_limited" ? <p>{run.retryAfterAt
@@ -76,7 +79,12 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
     <dl className="coverage-grid">
       {metrics.map(({ label, value }) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>
+    {finishedAt && (coverage.failed > 0 || notAttempted > 0) ? <ul className="error-list">
+      {coverage.failed > 0 ? <li><strong>Failed.</strong> These pages were attempted without a saved page result. Check Collection errors for details.</li> : null}
+      {notAttempted > 0 ? <li><strong>Not attempted.</strong> These URLs were discovered but never collected or attempted. {advice}</li> : null}
+    </ul> : null}
     {run.reportSaved && coverage.collected > 0 ? <CollectedPages endpoint={endpoint} count={coverage.collected} key={run.id} /> : null}
+    {run.reportSaved ? <p><a className="button button-small button-ghost" href={`${endpoint}?view=csv`} download>Download report CSV</a></p> : null}
     {errors.length ? <details className="crawl-result-details" open>
       <summary>Collection errors ({errors.length})</summary>
       <ul className="error-list">{Array.from(errorGroups, ([key, error]) => <li key={key}>

@@ -49,6 +49,10 @@ export type WorkspaceCrawlRun = {
 };
 
 export type WorkspaceCrawlPage = { url: string; statusCode: number | null };
+export type WorkspaceCrawlHistoryItem = Pick<WorkspaceCrawlRun, "id" | "status" | "createdAt" | "finishedAt"> & {
+  collected: number;
+  reportSaved: boolean;
+};
 
 export type SiteWorkspace = {
   site: Site;
@@ -189,6 +193,18 @@ export class SiteWorkspaceRepository {
       include: reportRelations,
     });
     return run ? toCrawlReport(run) : null;
+  }
+
+  async listCrawlHistory(tenantId: OrganizationId, id: SiteId): Promise<WorkspaceCrawlHistoryItem[]> {
+    const runs = await this.prisma.crawlRun.findMany({
+      where: { siteId: id, organizationId: tenantId },
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+      take: 12,
+      select: { id: true, status: true, createdAt: true, finishedAt: true, collectedCount: true, frozenAt: true },
+    });
+    return runs.map(({ collectedCount, frozenAt, ...run }) => ({
+      ...run, collected: collectedCount, reportSaved: frozenAt !== null,
+    }));
   }
 
   async getCrawlProgress(tenantId: OrganizationId, id: SiteId, runId: string) {
