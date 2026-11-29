@@ -4,7 +4,7 @@ import { DefinitionRepository } from "@website-bot-scroll/db/definitions";
 import { ObservationRepository } from "@website-bot-scroll/db/observation-records";
 import { SnapshotRepository } from "@website-bot-scroll/db/export-projections";
 import { createEvidenceId, defineObservation } from "@website-bot-scroll/domain/evidence";
-import { fetchPage, type HttpTransport } from "@website-bot-scroll/crawler/http/fetch-page";
+import { fetchPage, RobotsDisallowedError, type HttpTransport } from "@website-bot-scroll/crawler/http/fetch-page";
 import { assertAllowedDestination, type DnsResolver } from "@website-bot-scroll/crawler/network/resolve-public";
 import { loadRobots, type SafeTextFetcher } from "@website-bot-scroll/crawler/robots/fetch-robots";
 import { canCrawl } from "@website-bot-scroll/crawler/robots/policy";
@@ -169,6 +169,10 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
     }
     throw new Error("robots redirect limit exceeded");
   } };
+  const allowsPage = async (url: URL) => {
+    const policy = await measure("robotsMs", () => loadRobots(url, fetcher, { now: () => now().getTime() }));
+    return !rateLimited && canCrawl(policy, url, "WebsiteBotScroll/1.0");
+  };
   const saveProgress = (prisma: Pick<DatabaseClient, "crawlRun">, collectedCount = collected) => prisma.crawlRun.update({
     where: { id: job.crawlRunId, status: "RUNNING" },
     data: {
@@ -179,18 +183,20 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   });
 
   try {
-  const robots = !rateLimited && !expired() && queue.some(({ identity }) => !processed.has(identity.normalizedUrl) && !skipped.has(identity.normalizedUrl))
-    ? await measure("robotsMs", () => loadRobots(registeredOrigin, fetcher, { cache: false, now: () => now().getTime() }))
-    : null;
-  if (rateLimited && !checkpoint?.rateLimited) await saveProgress(dependencies.prisma);
   while (!rateLimited && queue.length > 0 && attempted < job.limits.maxPages) {
     const next = queue.shift()!;
     const { identity } = next;
     const url = identity.normalizedUrl;
     if (processed.has(url) || skipped.has(url)) continue;
     if (expired()) { durationLimited = true; break; }
-    if (!robots) throw new Error("robots policy unavailable");
-    if (!canCrawl(robots, new URL(url), "WebsiteBotScroll/1.0")) {
+    const allowed = await allowsPage(new URL(url));
+    if (rateLimited || expired()) {
+      queue.unshift(next);
+      if (rateLimited) await saveProgress(dependencies.prisma);
+      else durationLimited = true;
+      break;
+    }
+    if (!allowed) {
       partial = true;
       robotsLimited = true;
       skipped.add(url);
@@ -217,6 +223,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
         maxOtherBytes: job.limits.maxResponseBytes, maxCompressedBytes: job.limits.maxResponseBytes,
         maxDecompressedBytes: job.limits.maxResponseBytes, evidenceSink,
         evidenceContext: { runId: job.crawlRunId, pageId }, now, sleep: async () => undefined, allowedHosts, signal: durationController.signal,
+        allowsRedirect: allowsPage,
       }));
       if (result.status < 200 || result.status >= 300) {
         httpFailure = result.status;
@@ -282,12 +289,14 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
         httpFailure ??= lastStatus.transaction.statusCode;
       }
       if (httpFailure === 429) rateLimited = true;
+      const blockedRedirect = error instanceof RobotsDisallowedError && !rateLimited && !durationLimited;
+      if (blockedRedirect) robotsLimited = true;
       await measure("evidenceWriteMs", () => dependencies.prisma.$transaction(async (transaction) => {
         const evidence = new EvidenceRepository(transaction as unknown as DatabaseClient);
         await evidence.appendError(job.organizationId, job.crawlRunId, {
           id: createEvidenceId("error", [job.crawlRunId, url, String(attempted)]), stage,
           code: httpFailure !== undefined ? `http_${httpFailure}` : durationLimited ? "timeout"
-            : stage === "http_fetch" ? "network_error" : "evidence_persistence_error",
+            : blockedRedirect ? "robots_disallowed" : stage === "http_fetch" ? "network_error" : "evidence_persistence_error",
           message: httpFailure !== undefined ? `Page returned HTTP ${httpFailure}`
             : error instanceof Error ? error.message : "Crawl failed",
           occurredAt: now().toISOString(), retryable: httpFailure === 429 || (httpFailure !== undefined && httpFailure >= 500),

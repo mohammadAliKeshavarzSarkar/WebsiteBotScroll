@@ -239,6 +239,32 @@ describeDatabase("idempotent crawl orchestration", () => {
     expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({ stopReason: "rate_limited" });
   });
 
+  it.each(["https://example.com/blocked", "https://example.com:8443/blocked"])(
+    "does not follow a redirect forbidden by the destination's robots policy at %s",
+    async (target) => {
+      const job = await createJob("robots-redirect");
+      const requests: string[] = [];
+      const transport: HttpTransport = { request: async ({ url }) => {
+        requests.push(url.href);
+        const status = url.pathname === "/robots.txt" ? 200 : url.pathname === "/" ? 302 : 200;
+        return {
+          status,
+          headers: status === 302 ? { location: target } : { "content-type": "text/plain" },
+          body: { async *[Symbol.asyncIterator]() {
+            yield new TextEncoder().encode("User-agent: *\nDisallow: /blocked");
+          } },
+        };
+      } };
+      const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport });
+      expect(requests).toEqual([
+        "https://example.com/robots.txt", "https://example.com/",
+        ...(new URL(target).port ? ["https://example.com:8443/robots.txt"] : []),
+      ]);
+      expect(result).toMatchObject({ status: "PARTIAL", coverage: { attempted: 1, collected: 0, failed: 1 } });
+      expect(await prisma.evidenceError.findFirst({ where: { crawlRunId: job.crawlRunId } })).toMatchObject({ code: "robots_disallowed" });
+    },
+  );
+
   it("resumes duplicate worker delivery and checkpoints a page once", async () => {
     const crawlRunId = await enqueueCrawl({ organizationId, siteId, ...evidenceControl(), trigger: "MANUAL", idempotencyKey: "retry-1" }, { prisma, producer });
     const job = { organizationId, siteId, crawlRunId, ...evidenceControl(), trigger: "MANUAL" as const, idempotencyKey: "retry-1" };

@@ -14,7 +14,11 @@ export interface TransportResponse {
 export interface HttpTransport { request(request: TransportRequest): Promise<TransportResponse> }
 
 interface CommonRequest { url: URL; resolver: DnsResolver; transport: HttpTransport; timeoutMs?: number; signal?: AbortSignal; sleep?: (milliseconds: number) => Promise<void>; evidenceSink?: EvidenceSink; evidenceContext?: EvidenceContext; now?: () => Date }
-export interface FetchPageRequest extends CommonRequest { attempts?: number; maxRedirects?: number; retryDelaysMs?: number[]; maxCompressedBytes?: number; maxDecompressedBytes?: number; maxOtherBytes?: number; allowedHosts?: ReadonlySet<string> }
+export interface FetchPageRequest extends CommonRequest {
+  attempts?: number; maxRedirects?: number; retryDelaysMs?: number[]; maxCompressedBytes?: number;
+  maxDecompressedBytes?: number; maxOtherBytes?: number; allowedHosts?: ReadonlySet<string>;
+  allowsRedirect?: (url: URL) => Promise<boolean>;
+}
 export type FetchPageResult =
   | { kind: "html"; url: string; status: number; body: Uint8Array; compressedBytes: number; decompressedBytes: number }
   | { kind: "non-html"; url: string; status: number; contentType?: string; bytes: number }
@@ -24,6 +28,9 @@ export interface ResourceObservation { url: string; status: number; contentType?
 
 class RetryableRequestError extends Error {}
 class RequestTimeoutError extends RetryableRequestError { constructor() { super("Request timed out"); } }
+export class RobotsDisallowedError extends Error {
+  constructor() { super("robots.txt disallows the redirect destination"); this.name = "RobotsDisallowedError"; }
+}
 
 const allowedHeaderNames = new Set<EvidenceHeaderName>(["location", "content-type", "x-robots-tag", "link", "content-language", "content-length", "content-encoding", "retry-after", "cache-control", "vary", "etag", "last-modified", "age"]);
 const valuesOf = (value: string | string[] | undefined): string[] => value === undefined ? [] : Array.isArray(value) ? [...value] : [value];
@@ -119,6 +126,7 @@ export async function fetchPage(request: FetchPageRequest): Promise<FetchPageRes
         request.signal?.throwIfAborted();
         if (request.allowedHosts && !request.allowedHosts.has(current.hostname.toLowerCase())) throw new Error(`Destination is outside the authorized host: ${current.hostname}`);
         const destination = await assertAllowedDestination(current, request.resolver);
+        if (redirect > 0 && request.allowsRedirect && !await request.allowsRedirect(current)) throw new RobotsDisallowedError();
         request.signal?.throwIfAborted();
         const startedAt = now();
         let response: TransportResponse;
