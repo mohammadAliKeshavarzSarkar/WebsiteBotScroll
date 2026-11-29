@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { OrganizationId, SiteId, UserId } from "@website-bot-scroll/domain/ids";
 import { organizationId, siteId } from "@website-bot-scroll/domain/ids";
 import type { Site } from "@website-bot-scroll/domain/site";
+import type { Prisma } from "../../generated/prisma/client.js";
 import type { DatabaseClient } from "../client.js";
 
 export type OwnerDeclarationScope = {
@@ -112,6 +113,43 @@ function isUniqueViolation(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "P2002";
 }
 
+const reportRelations = {
+  errors: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
+  evidenceErrors: { orderBy: [{ occurredAt: "asc" }, { id: "asc" }] },
+} satisfies Prisma.CrawlRunInclude;
+
+function toCrawlReport(run: Prisma.CrawlRunGetPayload<{ include: typeof reportRelations }>): WorkspaceCrawlRun {
+  return {
+    id: run.id,
+    status: run.status,
+    createdAt: run.createdAt,
+    startedAt: run.startedAt,
+    finishedAt: run.finishedAt,
+    stopReason: run.stopReason,
+    reportSaved: run.frozenAt !== null,
+    coverage: {
+      discovered: run.discoveredCount,
+      attempted: run.attemptedCount,
+      collected: run.collectedCount,
+      failed: run.failedCount,
+      unattempted: run.unattemptedCount,
+    },
+    errors: [
+      ...run.errors.map(({ code, message, url, retryable }) => ({ code, message, url, retryable })),
+      ...run.evidenceErrors.map(({ code, retryable }) => ({
+        code,
+        message: code === "timeout" ? "The page request timed out."
+          : code === "evidence_persistence_error" ? "The page was fetched, but its evidence could not be saved."
+          : code === "robots_disallowed" ? "The website’s robots.txt rules blocked a redirect destination."
+          : /^http_[1-5]\d{2}$/.test(code) ? `The page returned HTTP ${code.slice(5)}.`
+          : "The page could not be collected.",
+        url: null,
+        retryable,
+      })),
+    ],
+  };
+}
+
 export class SiteWorkspaceRepository {
   constructor(private readonly prisma: DatabaseClient) {}
 
@@ -126,10 +164,7 @@ export class SiteWorkspaceRepository {
         crawlRuns: {
           orderBy: [{ createdAt: "desc" }, { id: "desc" }],
           take: 1,
-          include: {
-            errors: { orderBy: [{ createdAt: "asc" }, { id: "asc" }] },
-            evidenceErrors: { orderBy: [{ occurredAt: "asc" }, { id: "asc" }] },
-          },
+          include: reportRelations,
         },
       },
     });
@@ -140,38 +175,16 @@ export class SiteWorkspaceRepository {
     return {
       site: toSite(record),
       authorization: authorization ? toAuthorization(authorization) : null,
-      latestRun: latestRun
-        ? {
-            id: latestRun.id,
-            status: latestRun.status,
-            createdAt: latestRun.createdAt,
-            startedAt: latestRun.startedAt,
-            finishedAt: latestRun.finishedAt,
-            stopReason: latestRun.stopReason,
-            reportSaved: latestRun.frozenAt !== null,
-            coverage: {
-              discovered: latestRun.discoveredCount,
-              attempted: latestRun.attemptedCount,
-              collected: latestRun.collectedCount,
-              failed: latestRun.failedCount,
-              unattempted: latestRun.unattemptedCount,
-            },
-            errors: [
-              ...latestRun.errors.map(({ code, message, url, retryable }) => ({ code, message, url, retryable })),
-              ...latestRun.evidenceErrors.map(({ code, retryable }) => ({
-                code,
-                message: code === "timeout" ? "The page request timed out."
-                  : code === "evidence_persistence_error" ? "The page was fetched, but its evidence could not be saved."
-                  : code === "robots_disallowed" ? "The website’s robots.txt rules blocked a redirect destination."
-                  : /^http_[1-5]\d{2}$/.test(code) ? `The page returned HTTP ${code.slice(5)}.`
-                  : "The page could not be collected.",
-                url: null,
-                retryable,
-              })),
-            ],
-          }
-        : null,
+      latestRun: latestRun ? toCrawlReport(latestRun) : null,
     };
+  }
+
+  async getCrawlRun(tenantId: OrganizationId, id: SiteId, runId: string): Promise<WorkspaceCrawlRun | null> {
+    const run = await this.prisma.crawlRun.findFirst({
+      where: { id: runId, siteId: id, organizationId: tenantId },
+      include: reportRelations,
+    });
+    return run ? toCrawlReport(run) : null;
   }
 
   async getCrawlProgress(tenantId: OrganizationId, id: SiteId, runId: string) {

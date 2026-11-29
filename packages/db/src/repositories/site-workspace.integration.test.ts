@@ -189,6 +189,11 @@ describeDatabase("SiteWorkspaceRepository", () => {
         ],
       },
     });
+    await expect(workspace.getCrawlRun(ownerOrganizationId, ownerSiteId, olderRunId)).resolves.toMatchObject({
+      id: olderRunId, status: "PENDING", errors: [],
+    });
+    await expect(workspace.getCrawlRun(ownerOrganizationId, siteId(randomUUID()), olderRunId)).resolves.toBeNull();
+    await expect(workspace.getCrawlRun(organizationId(randomUUID()), ownerSiteId, olderRunId)).resolves.toBeNull();
   });
 
   it("only serves page details for a saved report owned by the requested site and tenant", async () => {
