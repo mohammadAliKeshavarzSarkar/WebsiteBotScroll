@@ -44,6 +44,22 @@ export interface CrawlExecutionResult {
   coverage: { discovered: number; attempted: number; collected: number; failed: number; unattempted: number };
 }
 
+function readRetryAfter(header: string | string[] | undefined, receivedAt: Date): string | undefined {
+  const value = (Array.isArray(header) ? header.length === 1 ? header[0] : undefined : header)?.trim();
+  if (!value) return undefined;
+
+  let timestamp: number;
+  if (/^\d+$/.test(value)) {
+    timestamp = receivedAt.getTime() + Number(value) * 1000;
+  } else if (/^[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT$/.test(value)) {
+    timestamp = Date.parse(value);
+  } else {
+    return undefined;
+  }
+  const date = new Date(timestamp);
+  return date.getTime() > receivedAt.getTime() ? date.toISOString() : undefined;
+}
+
 export async function processRunCrawl(rawJob: unknown, prisma: DatabaseClient) {
   const job = runCrawlJobSchema.parse(rawJob);
   const run = await prisma.crawlRun.findFirstOrThrow({ where: { id: job.crawlRunId, siteId: job.siteId, organizationId: job.organizationId, idempotencyKey: job.idempotencyKey } });
@@ -116,7 +132,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
     queue.push({ identity, depth });
   };
   const checkpoint = Array.isArray(stored.frontier) ? null
-    : stored.frontier as { pending?: Array<{ url: string; depth: number }>; skipped?: string[]; robotsLimited?: boolean; rateLimited?: boolean } | null;
+    : stored.frontier as { pending?: Array<{ url: string; depth: number }>; skipped?: string[]; robotsLimited?: boolean; rateLimited?: boolean; retryAfterAt?: string } | null;
   for (const item of checkpoint?.pending ?? seedUrls.map((url) => ({ url, depth: 0 }))) discover(item.url, item.depth);
   const processed = new Set(Array.isArray(stored.processedUrls)
     ? stored.processedUrls.filter((value): value is string => typeof value === "string").map((url) => identify(url).normalizedUrl)
@@ -129,6 +145,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   let failed = stored.failedCount;
   let robotsLimited = checkpoint?.robotsLimited ?? false;
   let rateLimited = checkpoint?.rateLimited ?? false;
+  let retryAfterAt = checkpoint?.retryAfterAt;
   const incompleteLegacyFrontier = !checkpoint && stored.discoveredCount > discovered.size;
   const discoveredCount = () => Math.max(stored.discoveredCount, discovered.size);
   let partial = failed > 0 || robotsLimited || incompleteLegacyFrontier;
@@ -149,6 +166,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       const response = await dependencies.transport.request({ url: current, method: "GET", destination, headers: {}, signal: durationController.signal });
       if (response.status === 429) {
         rateLimited = true;
+        retryAfterAt = readRetryAfter(response.headers["retry-after"], now());
         response.cancel?.();
         return { status: 429, body: new Uint8Array(), finalUrl: current };
       }
@@ -176,7 +194,11 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   const saveProgress = (prisma: Pick<DatabaseClient, "crawlRun">, collectedCount = collected) => prisma.crawlRun.update({
     where: { id: job.crawlRunId, status: "RUNNING" },
     data: {
-      frontier: { pending: queue.map(({ identity, depth }) => ({ url: identity.discoveredUrl, depth })), skipped: [...skipped], robotsLimited, ...(rateLimited ? { rateLimited: true } : {}) },
+      frontier: {
+        pending: queue.map(({ identity, depth }) => ({ url: identity.discoveredUrl, depth })), skipped: [...skipped], robotsLimited,
+        ...(rateLimited ? { rateLimited: true } : {}),
+        ...(retryAfterAt ? { retryAfterAt } : {}),
+      },
       processedUrls: [...processed], discoveredCount: discoveredCount(), attemptedCount: attempted,
       collectedCount, failedCount: failed, unattemptedCount: discoveredCount() - attempted,
     },
@@ -288,7 +310,13 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       if (stage === "http_fetch" && lastStatus?.kind === "http_transaction" && lastStatus.transaction.statusCode >= 400) {
         httpFailure ??= lastStatus.transaction.statusCode;
       }
-      if (httpFailure === 429) rateLimited = true;
+      if (httpFailure === 429) {
+        rateLimited = true;
+        if (lastStatus?.kind === "http_transaction") {
+          const { headers, finishedAt } = lastStatus.transaction;
+          retryAfterAt = readRetryAfter(headers.find(({ name }) => name === "retry-after")?.values, new Date(finishedAt));
+        }
+      }
       const blockedRedirect = error instanceof RobotsDisallowedError && !rateLimited && !durationLimited;
       if (blockedRedirect) robotsLimited = true;
       await measure("evidenceWriteMs", () => dependencies.prisma.$transaction(async (transaction) => {
@@ -316,6 +344,12 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       id: createEvidenceId("limitation", [job.crawlRunId, "rate_limited"]),
       code: "rate_limited", message: "Collection stopped because the website returned HTTP 429 (Too Many Requests).",
     });
+    if (retryAfterAt) {
+      await dependencies.evidence.appendLimitation(job.organizationId, job.crawlRunId, {
+        id: createEvidenceId("limitation", [job.crawlRunId, "retry_after"]),
+        code: "retry_after", message: `The website asked you to wait until ${new Date(retryAfterAt).toUTCString()} before retrying.`,
+      });
+    }
   }
   if (pageLimited) {
     partial = true;

@@ -45,6 +45,7 @@ export type WorkspaceCrawlRun = {
   };
   errors: WorkspaceCrawlError[];
   reportSaved?: boolean;
+  retryAfterAt?: string;
 };
 
 export type WorkspaceCrawlPage = { url: string; statusCode: number | null };
@@ -119,6 +120,8 @@ const reportRelations = {
 } satisfies Prisma.CrawlRunInclude;
 
 function toCrawlReport(run: Prisma.CrawlRunGetPayload<{ include: typeof reportRelations }>): WorkspaceCrawlRun {
+  const frontier = run.frontier;
+  const retryAfterAt = frontier && typeof frontier === "object" && !Array.isArray(frontier) ? frontier.retryAfterAt : null;
   return {
     id: run.id,
     status: run.status,
@@ -127,6 +130,7 @@ function toCrawlReport(run: Prisma.CrawlRunGetPayload<{ include: typeof reportRe
     finishedAt: run.finishedAt,
     stopReason: run.stopReason,
     reportSaved: run.frozenAt !== null,
+    ...(run.stopReason === "rate_limited" && typeof retryAfterAt === "string" && Number.isFinite(Date.parse(retryAfterAt)) ? { retryAfterAt } : {}),
     coverage: {
       discovered: run.discoveredCount,
       attempted: run.attemptedCount,

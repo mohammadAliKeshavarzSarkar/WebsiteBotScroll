@@ -13,7 +13,7 @@ const stopMessages: Record<string, string> = {
   frontier_exhausted: "Finished checking the pages found within this crawl’s scope.",
   page_limit_reached: "Stopped at the configured page limit.",
   duration_limit_reached: "Stopped at the configured time limit.",
-  rate_limited: "The website returned HTTP 429 (Too Many Requests). The crawler stopped sending requests and saved the pages it collected. Wait before starting another crawl.",
+  rate_limited: "The website returned HTTP 429 (Too Many Requests). The crawler stopped sending requests and saved the pages it collected.",
   robots_disallowed: "Some pages were skipped because of robots.txt rules.",
   frontier_checkpoint_missing: "Some URLs from the interrupted crawl could not be recovered.",
   worker_error: "The worker could not finish this crawl.",
@@ -60,6 +60,9 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
       <h3><span className="crawl-outcome-dot" aria-hidden="true" />{saving ? "Saving results" : runLabels[run.status]}</h3>
       {saving ? <p>Page collection has ended. The worker is saving the crawl report.</p>
         : reason || run.status === "PENDING" ? <p>{reason ?? "Waiting for a crawl worker. The time limit starts when the crawl begins."}</p> : null}
+      {!saving && run.stopReason === "rate_limited" ? <p>{run.retryAfterAt
+        ? <>Website’s suggested retry time: <time dateTime={run.retryAfterAt}>{completionDate.format(new Date(run.retryAfterAt))} UTC</time>.</>
+        : "Wait before starting another crawl."}</p> : null}
       {finishedAt || queueWait ? <div className="crawl-run-meta">
         {finishedAt ? <time dateTime={finishedAt.toISOString()}>{completionDate.format(finishedAt)} UTC</time> : null}
         {queueWait ? <span>Queue wait: {queueWait}</span> : null}

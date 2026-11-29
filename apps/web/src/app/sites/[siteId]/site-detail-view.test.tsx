@@ -70,8 +70,20 @@ describe("owner site detail", () => {
       errors: [error, error],
     }} />);
     expect(html).toContain("The crawler stopped sending requests");
+    expect(html).toContain("Wait before starting another crawl");
     expect(html).toContain("The page returned HTTP 429. (2 requests)");
     expect(html.match(/The page returned HTTP 429\./g)).toHaveLength(1);
+  });
+
+  it("shows the website’s suggested retry time when available", () => {
+    const html = renderToStaticMarkup(<SiteDetailView site={site} authorization={null} latestRun={{
+      id: "run-1", status: "PARTIAL", createdAt: new Date(0), startedAt: new Date(0),
+      finishedAt: new Date(5000), stopReason: "rate_limited", retryAfterAt: "2030-01-01T00:02:00.000Z",
+      coverage: { discovered: 2, attempted: 1, collected: 0, failed: 1, unattempted: 1 }, errors: [],
+    }} />);
+    expect(html).toContain("Website’s suggested retry time");
+    expect(html).toMatch(/<time datetime="2030-01-01T00:02:00\.000Z"/i);
+    expect(html).not.toContain("Wait before starting another crawl");
   });
 
   it("marks active runs for safe refresh and disables overlapping starts", () => {

@@ -100,10 +100,10 @@ describeDatabase("idempotent crawl orchestration", () => {
     expect(jobs).toEqual([{ id: crawlRunId, runId: crawlRunId }]);
   });
 
-  const simulateHttp = (response: (url: URL) => Promise<{ status: number; html: string }>): HttpTransport => ({
+  const simulateHttp = (response: (url: URL) => Promise<{ status: number; html: string; headers?: Record<string, string> }>): HttpTransport => ({
     request: async ({ url }) => {
-      const { status, html } = url.pathname === "/robots.txt" ? { status: 404, html: "" } : await response(url);
-      return { status, headers: { "content-type": "text/html" }, body: { async *[Symbol.asyncIterator]() { yield new TextEncoder().encode(html); } } };
+      const { status, html, headers } = url.pathname === "/robots.txt" ? { status: 404, html: "", headers: undefined } : await response(url);
+      return { status, headers: { "content-type": "text/html", ...headers }, body: { async *[Symbol.asyncIterator]() { yield new TextEncoder().encode(html); } } };
     },
   });
   const publicResolver: DnsResolver = { resolve: async () => ["93.184.216.34"] };
@@ -216,7 +216,7 @@ describeDatabase("idempotent crawl orchestration", () => {
       requested.push(url.pathname);
       return url.pathname === "/"
         ? { status: 200, html: '<html><a href="/one">One</a><a href="/two">Two</a></html>' }
-        : { status: 429, html: "<html></html>" };
+        : { status: 429, html: "<html></html>", headers: { "retry-after": "Fri, 01 Jan 2100 00:00:00 GMT" } };
     });
     const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport });
     expect(requested).toEqual(["/", "/one"]);
@@ -226,17 +226,28 @@ describeDatabase("idempotent crawl orchestration", () => {
     expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({
       stopReason: "rate_limited", frozenAt: expect.any(Date),
     });
+    expect(await prisma.evidenceLimitation.findFirst({ where: { crawlRunId: job.crawlRunId, code: "retry_after" } }))
+      .toMatchObject({ message: "The website asked you to wait until Fri, 01 Jan 2100 00:00:00 GMT before retrying." });
   });
 
-  it("does not fetch any pages if robots.txt is rate limited", async () => {
+  it.each([
+    ["120", "2030-01-01T00:02:00.000Z"],
+    ["invalid", null],
+  ])("stops on a robots.txt rate limit with Retry-After %s", async (header, retryAt) => {
     const job = await createJob("robots-rate-limit");
     const request: HttpTransport["request"] = vi.fn(async () => ({
-      status: 429, headers: {}, body: { async *[Symbol.asyncIterator]() { yield new Uint8Array(); } },
+      status: 429, headers: { "retry-after": header }, body: { async *[Symbol.asyncIterator]() { yield new Uint8Array(); } },
     }));
-    const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport: { request } });
+    const result = await executeAuthorizedCrawl(job, {
+      prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport: { request },
+      now: () => new Date("2030-01-01T00:00:00.000Z"),
+    });
     expect(request).toHaveBeenCalledOnce();
     expect(result).toMatchObject({ status: "PARTIAL", coverage: { attempted: 0, unattempted: 1 } });
-    expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({ stopReason: "rate_limited" });
+    const stored = await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } });
+    expect(stored.stopReason).toBe("rate_limited");
+    if (retryAt) expect(stored.frontier).toMatchObject({ retryAfterAt: retryAt });
+    else expect(stored.frontier).not.toHaveProperty("retryAfterAt");
   });
 
   it.each(["https://example.com/blocked", "https://example.com:8443/blocked"])(
