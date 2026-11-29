@@ -157,9 +157,15 @@ export class EvidenceRepository {
   }
 
   async appendObservation(organizationId: string, runId: string, pageId: string, input: ObservationInput): Promise<void> {
+    await this.appendObservations(organizationId, runId, pageId, [input]);
+  }
+
+  async appendObservations(
+    organizationId: string, runId: string, pageId: string, inputs: readonly ObservationInput[],
+  ): Promise<void> {
+    if (inputs.length === 0) return;
     await this.requirePage(organizationId, runId, pageId);
-    const existing = await this.prisma.evidenceObservation.findUnique({ where: { id: input.id } });
-    const comparable = {
+    const comparableObservation = (input: ObservationInput) => ({
       pageId,
       method: input.method,
       status: input.status,
@@ -169,25 +175,34 @@ export class EvidenceRepository {
       fieldOverrides: input.fieldOverrides ?? null,
       rawHash: input.rawHash ?? null,
       normalizedHash: input.normalizedHash ?? null,
-    };
-    if (existing) {
-      const actual = {
-        pageId: existing.pageId, method: existing.method, status: existing.status, value: existing.value,
-        reasons: existing.reasons, provenance: existing.provenance, fieldOverrides: existing.fieldOverrides,
-        rawHash: existing.rawHash, normalizedHash: existing.normalizedHash,
-      };
-      if (!same(actual, comparable)) conflict();
-      return;
+    });
+    const unique = new Map<string, ReturnType<typeof comparableObservation>>();
+    for (const input of inputs) {
+      const comparable = comparableObservation(input);
+      const previous = unique.get(input.id);
+      if (previous && !same(previous, comparable)) conflict();
+      unique.set(input.id, comparable);
     }
-    await this.prisma.evidenceObservation.create({
-      data: {
-        id: input.id,
-        ...comparable,
-        value: input.value === null ? Prisma.JsonNull : input.value as Prisma.InputJsonValue,
-        reasons: input.reasons,
-        provenance: asJson(input.provenance),
-        fieldOverrides: input.fieldOverrides ? asJson(input.fieldOverrides) : Prisma.JsonNull,
+    const existing = await this.prisma.evidenceObservation.findMany({
+      where: { id: { in: [...unique.keys()] } },
+      select: {
+        id: true, pageId: true, method: true, status: true, value: true, reasons: true,
+        provenance: true, fieldOverrides: true, rawHash: true, normalizedHash: true,
       },
+    });
+    for (const { id, ...actual } of existing) {
+      if (!same(actual, unique.get(id))) conflict();
+      unique.delete(id);
+    }
+    if (unique.size === 0) return;
+    await this.prisma.evidenceObservation.createMany({
+      data: [...unique].map(([id, observation]) => ({
+        id,
+        ...observation,
+        value: observation.value === null ? Prisma.JsonNull : observation.value as Prisma.InputJsonValue,
+        provenance: asJson(observation.provenance),
+        fieldOverrides: observation.fieldOverrides ? asJson(observation.fieldOverrides) : Prisma.JsonNull,
+      })),
     });
   }
 

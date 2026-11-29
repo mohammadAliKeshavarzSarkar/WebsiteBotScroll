@@ -290,7 +290,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
           id: createEvidenceId("error", [job.crawlRunId, pageId, event.stage, event.occurredAt]), stage: event.stage,
           code: event.code, message: event.message, occurredAt: event.occurredAt, retryable: event.retryable, pageId,
         });
-        for (const observation of pageObservations) await legacy.appendObservation(job.organizationId, job.crawlRunId, pageId, observation);
+        await legacy.appendObservations(job.organizationId, job.crawlRunId, pageId, pageObservations);
         await platform.appendSubject(job.organizationId, platformBatch.subject);
         await platform.startExecution(job.organizationId, platformBatch.execution);
         for (const observation of platformBatch.records) await platform.appendObservation(job.organizationId, observation);

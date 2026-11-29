@@ -124,6 +124,31 @@ describeDatabase("EvidenceRepository", () => {
     })).rejects.toThrow("immutable evidence conflict");
   });
 
+  it("replays observation batches without inserting partial results on conflict", async () => {
+    const run = await createRun();
+    await evidence.appendPage(run.organizationId, run.runId, {
+      id: "page-1", position: 0, depth: 0, discoveredUrl: scope.seed_urls[0]!, requestedUrl: scope.seed_urls[0]!,
+      normalizedUrl: scope.seed_urls[0]!, finalUrl: scope.seed_urls[0]!, canonicalUrls: [],
+    });
+    const metadata = {
+      id: "obs-1", method: "metadata", status: "observed" as const, value: { title: "Original" },
+      reasons: [], provenance: { collector: "html", version: "1" },
+    };
+    const links = { ...metadata, id: "obs-2", method: "links", value: null };
+    const changed = { ...metadata, value: { title: "Changed" } };
+    const fresh = { ...links, id: "obs-3" };
+    const append = (inputs: Parameters<typeof evidence.appendObservations>[3]) =>
+      evidence.appendObservations(run.organizationId, run.runId, "page-1", inputs);
+
+    await expect(append([fresh, { ...fresh, method: "metadata" }])).rejects.toThrow("immutable evidence conflict");
+    expect(await prisma.evidenceObservation.count()).toBe(0);
+    await append([metadata, links, metadata]);
+    await append([links, metadata]);
+    await expect(append([fresh, changed])).rejects.toThrow("immutable evidence conflict");
+    expect(await prisma.evidenceObservation.findMany({ orderBy: { id: "asc" }, select: { id: true, value: true } }))
+      .toEqual([{ id: metadata.id, value: metadata.value }, { id: links.id, value: null }]);
+  });
+
   it("freezes a truthful partial run and preserves coverage and limitations", async () => {
     const run = await createRun({ status: "PARTIAL" });
     await evidence.appendPage(run.organizationId, run.runId, {
