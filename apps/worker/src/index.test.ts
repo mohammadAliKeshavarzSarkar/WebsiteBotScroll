@@ -5,6 +5,8 @@ describe("startWorker", () => {
   it("logs a structured ready event and returns a closeable runtime", async () => {
     const write = vi.fn();
     const close = vi.fn(async () => undefined);
+    let connect!: () => void;
+    const connection = new Promise<void>((resolve) => { connect = resolve; });
     const runtime = startWorker(
       {
         DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/website_bot_scroll",
@@ -16,12 +18,14 @@ describe("startWorker", () => {
         BOOTSTRAP_OWNER_PASSWORD: "correct-horse-battery-staple",
       },
       write,
-      () => ({ close }),
+      () => ({ close, waitUntilReady: () => connection }),
     );
 
-    expect(write).toHaveBeenCalledWith(
-      JSON.stringify({ component: "worker", event: "ready" }),
-    );
+    const ready = JSON.stringify({ component: "worker", event: "ready" });
+    expect(write).not.toHaveBeenCalledWith(ready);
+    connect();
+    await connection;
+    expect(write).toHaveBeenCalledWith(ready);
     await runtime.close();
     expect(close).toHaveBeenCalledOnce();
   });

@@ -10,7 +10,7 @@ import { CRAWL_QUEUE_NAME, RUN_CRAWL_JOB_NAME, crawlWorkerOptions } from "@websi
 import { executeAuthorizedCrawl, type CrawlDependencies } from "./jobs/run-crawl.js";
 import { createDnsResolver, createNodeHttpTransport } from "./network.js";
 
-type Closeable = { close(): Promise<void> };
+type Closeable = { close(): Promise<void>; waitUntilReady?(): Promise<unknown> };
 type WorkerFactory = (name: string, processor: (job: { name: string; data: unknown }) => Promise<unknown>, options: Record<string, unknown>) => Closeable;
 type Dependencies = {
   prisma?: DatabaseClient; evidence?: EvidenceRepository; resolver?: DnsResolver; transport?: HttpTransport;
@@ -93,9 +93,12 @@ export function createCrawlWorker(environment: AppEnv, provided: Dependencies = 
   const timer = setInterval(recover, 30_000);
   timer.unref();
   recover();
-  return { close: async () => {
-    clearInterval(timer);
-    await recovery;
-    await Promise.all([worker.close(), producer.close()]);
-  } };
+  return {
+    waitUntilReady: async () => worker.waitUntilReady?.(),
+    close: async () => {
+      clearInterval(timer);
+      await recovery;
+      await Promise.all([worker.close(), producer.close()]);
+    },
+  };
 }

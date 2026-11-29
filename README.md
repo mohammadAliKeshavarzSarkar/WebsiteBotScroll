@@ -111,6 +111,10 @@ Despite its historical name, `db:migrate:test` applies the committed migrations 
 
 ### 5. Start the application
 
+`pnpm dev:local` launches the web app on port `3001` and the crawl worker in the same terminal. It loads the checkout’s `.env` (or the main checkout’s `.env` when running from a Git worktree) and sets the current Git revision. When PostgreSQL is already running as a Windows service, start only Redis with `docker compose up -d --wait redis` before launching the app. Open <http://localhost:3001/login>.
+
+For the default port `3000`, use the existing command with the environment loaded in your terminal:
+
 ```powershell
 pnpm dev
 ```
@@ -122,7 +126,7 @@ Open:
 - Login page: <http://localhost:3000/login>
 - Owner website workspace: <http://localhost:3000/sites>
 
-The worker prints a JSON `ready` event after configuration is valid and its BullMQ runtime is created. Redis must remain running while crawl requests are submitted and processed.
+The worker prints a JSON `ready` event when its BullMQ connection is ready. Redis must remain running while crawl requests are submitted and processed.
 
 Open the home page, select **Open workspace**, and sign in with the owner account already bootstrapped in your local database. In `/sites`, register an absolute HTTP(S) URL, open the website row, and record the owner declaration. Choose maximum pages (1–100), depth (0–3), and duration (10–300 seconds), then start the crawl. The response limit is fixed at 5 MiB, scope cannot expand beyond the registered host, and only one run can be active per website. Refresh the detail page to inspect persisted status; active runs refresh automatically every five seconds.
 
