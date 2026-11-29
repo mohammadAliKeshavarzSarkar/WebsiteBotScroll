@@ -86,6 +86,26 @@ describe("fetchPage", () => {
     await expect(fetchPage({ url: new URL("https://example.com"), resolver, transport: hanging, timeoutMs: 5, attempts: 1 })).rejects.toThrow("timed out");
   });
 
+  it("records a 429 without reading the oversized body", async () => {
+    const events: CrawlEvidenceEvent[] = [];
+    const readBody = vi.fn(() => body("x".repeat(80 * 1024))[Symbol.asyncIterator]());
+    const cancel = vi.fn();
+    const transport: HttpTransport = { request: async () => ({
+      status: 429, headers: { "retry-after": "120" }, body: { [Symbol.asyncIterator]: readBody }, cancel,
+    }) };
+    await expect(fetchPage({
+      url: new URL("https://example.com/"), resolver, transport,
+      evidenceSink: { record: async (event) => { events.push(event); } },
+      evidenceContext: { runId: "run-1", pageId: "page-1" },
+    })).resolves.toMatchObject({ kind: "rate-limited", status: 429 });
+    expect(readBody).not.toHaveBeenCalled();
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(events).toEqual([expect.objectContaining({
+      kind: "http_transaction",
+      transaction: expect.objectContaining({ statusCode: 429, headers: [{ name: "retry-after", values: ["120"] }] }),
+    })]);
+  });
+
   it("aborts a response body that stalls after headers", async () => {
     const transport: HttpTransport = { request: vi.fn(({ signal }) => Promise.resolve(response(200, { body: { [Symbol.asyncIterator]() { return { next: () => new Promise<IteratorResult<Uint8Array>>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("body aborted")), { once: true })) }; } } }))) };
     const controller = new AbortController();

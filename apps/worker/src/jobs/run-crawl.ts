@@ -147,7 +147,11 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       const destination = await assertAllowedDestination(current, dependencies.resolver);
       durationController.signal.throwIfAborted();
       const response = await dependencies.transport.request({ url: current, method: "GET", destination, headers: {}, signal: durationController.signal });
-      if (response.status === 429) rateLimited = true;
+      if (response.status === 429) {
+        rateLimited = true;
+        response.cancel?.();
+        return { status: 429, body: new Uint8Array(), finalUrl: current };
+      }
       if (response.status >= 300 && response.status < 400) {
         const location = Array.isArray(response.headers.location) ? response.headers.location[0] : response.headers.location;
         const redirectBody = response.body[Symbol.asyncIterator]();

@@ -51,4 +51,24 @@ describe("production network adapters", () => {
     controller.abort();
     await expect(pending).rejects.toThrow();
   });
+
+  it("closes an unread response when the caller cancels it", async () => {
+    let markClosed!: () => void;
+    const closed = new Promise<void>((resolve) => { markClosed = resolve; });
+    const server = createServer((_request, response) => {
+      response.once("close", markClosed);
+      response.writeHead(429);
+      response.flushHeaders();
+    });
+    servers.push(server);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("missing test port");
+    const response = await createNodeHttpTransport("https://crawler.example/contact").request({
+      url: new URL(`http://origin.example:${address.port}/page`), method: "GET", headers: {},
+      destination: { hostname: "origin.example", address: "127.0.0.1", family: 4 }, signal: new AbortController().signal,
+    });
+    response.cancel?.();
+    await closed;
+  });
 });

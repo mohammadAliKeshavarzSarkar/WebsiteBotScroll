@@ -3,7 +3,14 @@ import { createEvidenceId, type EvidenceHeaderInput, type EvidenceHeaderName, ty
 import type { EvidenceContext, EvidenceSink } from "../evidence/events.js";
 
 export interface TransportRequest { url: URL; method: "GET" | "HEAD"; destination: ResolvedDestination; headers: Record<string, string>; signal: AbortSignal }
-export interface TransportResponse { status: number; headers: Record<string, string | string[] | undefined>; body: AsyncIterable<Uint8Array>; compressedBytes?: number }
+export interface TransportResponse {
+  status: number;
+  headers: Record<string, string | string[] | undefined>;
+  body: AsyncIterable<Uint8Array>;
+  compressedBytes?: number;
+  /** Close a response that will not be consumed. */
+  cancel?(): void;
+}
 export interface HttpTransport { request(request: TransportRequest): Promise<TransportResponse> }
 
 interface CommonRequest { url: URL; resolver: DnsResolver; transport: HttpTransport; timeoutMs?: number; signal?: AbortSignal; sleep?: (milliseconds: number) => Promise<void>; evidenceSink?: EvidenceSink; evidenceContext?: EvidenceContext; now?: () => Date }
@@ -121,7 +128,11 @@ export async function fetchPage(request: FetchPageRequest): Promise<FetchPageRes
           if (error instanceof RequestTimeoutError) throw error;
           throw new RetryableRequestError(error instanceof Error ? error.message : "Network request failed");
         }
-        if (response.status === 429) { await discard(response); await recordTransaction(attempt, redirect, current, response, startedAt, 0, null); return { kind: "rate-limited", url: current.href, status: 429 }; }
+        if (response.status === 429) {
+          response.cancel?.();
+          await recordTransaction(attempt, redirect, current, response, startedAt, 0, null);
+          return { kind: "rate-limited", url: current.href, status: 429 };
+        }
         if (response.status >= 500) { await discard(response); await recordTransaction(attempt, redirect, current, response, startedAt, 0, null); throw new RetryableRequestError(`Server returned ${response.status}`); }
         if (response.status >= 300 && response.status < 400) {
           const location = firstOf(response.headers.location);

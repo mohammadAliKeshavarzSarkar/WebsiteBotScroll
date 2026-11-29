@@ -46,6 +46,7 @@ export function createNodeHttpTransport(contactUrl: string, dependencies: { http
           status: response.statusCode ?? 0,
           headers: responseHeaders(response),
           body: response as unknown as AsyncIterable<Uint8Array>,
+          cancel: () => { response.destroy(); },
         }));
         request.once("error", reject);
         const abort = () => request.destroy(new Error("Request aborted"));
