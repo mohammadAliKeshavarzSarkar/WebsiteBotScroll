@@ -32,22 +32,21 @@ describe("owner site detail", () => {
     expect(html).not.toContain("SEO score");
   });
 
-  it("explains a completed crawl and shows the collected page and status", () => {
+  it("explains a completed crawl without embedding the collected URL table", () => {
     const html = renderToStaticMarkup(<SiteDetailView site={site} authorization={null} latestRun={{
       id: "run-1", status: "COMPLETED", createdAt: new Date(0), startedAt: new Date(0),
       finishedAt: new Date(4000), stopReason: "frontier_exhausted",
       coverage: { discovered: 1, attempted: 1, collected: 1, failed: 0, unattempted: 0 },
-      pages: [{ url: "https://example.com/about", statusCode: 200 }], errors: [],
+      reportSaved: true, errors: [],
     }} />);
     expect(html).toContain("Crawl complete");
     expect(html).toContain("Processing time: 4 seconds");
     expect(html).toContain("Queue wait: Under 1 second");
     expect(html).toContain("Finished checking the pages found");
-    expect(html).toContain("https://example.com/about");
-    expect(html).toContain("HTTP 200");
+    expect(html).toContain("View collected pages (1)");
+    expect(html).not.toContain("<table");
     expect(html).toContain("1 of 1 pages collected");
     expect(html).toMatch(/<time datetime="1970-01-01T00:00:04\.000Z"/i);
-    expect(html).toContain('<th scope="col">Final URL</th>');
     expect(html).not.toContain("frontier_exhausted");
   });
 

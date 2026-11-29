@@ -190,4 +190,29 @@ describeDatabase("SiteWorkspaceRepository", () => {
       },
     });
   });
+
+  it("only serves page details for a saved report owned by the requested site and tenant", async () => {
+    const runId = randomUUID();
+    await prisma.crawlRun.create({ data: {
+      id: runId, organizationId: ownerOrganizationId, siteId: ownerSiteId, trigger: "MANUAL",
+      idempotencyKey: "on-demand", status: "RUNNING", collectedCount: 1, attemptedCount: 1, discoveredCount: 1,
+    } });
+    const url = "https://example.com/about";
+    await prisma.evidencePage.create({ data: {
+      id: "on-demand-page", crawlRunId: runId, position: 0, depth: 0,
+      discoveredUrl: url, requestedUrl: url, normalizedUrl: url, finalUrl: url, canonicalUrls: [],
+    } });
+    await expect(workspace.getCrawlProgress(ownerOrganizationId, ownerSiteId, runId)).resolves.toEqual({
+      status: "RUNNING", startedAt: null, stopReason: null,
+      coverage: { discovered: 1, attempted: 1, collected: 1, failed: 0, unattempted: null },
+    });
+    await expect(workspace.getCrawlPages(ownerOrganizationId, ownerSiteId, runId)).resolves.toBeNull();
+    await prisma.crawlRun.update({ where: { id: runId }, data: {
+      status: "COMPLETED", finishedAt: new Date(), frozenAt: new Date(),
+    } });
+    await expect(workspace.getCrawlPages(ownerOrganizationId, ownerSiteId, runId)).resolves.toEqual([{ url, statusCode: null }]);
+    await expect(workspace.getCrawlPages(ownerOrganizationId, siteId(randomUUID()), runId)).resolves.toBeNull();
+    await expect(workspace.getCrawlProgress(organizationId(randomUUID()), ownerSiteId, runId)).resolves.toBeNull();
+    expect((await workspace.get(ownerOrganizationId, ownerSiteId))?.latestRun).not.toHaveProperty("pages");
+  });
 });

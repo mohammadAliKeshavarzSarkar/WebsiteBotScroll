@@ -43,8 +43,10 @@ export type WorkspaceCrawlRun = {
     unattempted: number | null;
   };
   errors: WorkspaceCrawlError[];
-  pages?: { url: string; statusCode: number | null }[];
+  reportSaved?: boolean;
 };
+
+export type WorkspaceCrawlPage = { url: string; statusCode: number | null };
 
 export type SiteWorkspace = {
   site: Site;
@@ -135,11 +137,6 @@ export class SiteWorkspaceRepository {
 
     const authorization = record.exportAuthorizations.find((candidate) => isOwnerDeclaration(candidate, record.origin));
     const latestRun = record.crawlRuns[0];
-    const pages = latestRun?.frozenAt ? await this.prisma.evidencePage.findMany({
-      where: { crawlRunId: latestRun.id },
-      orderBy: { position: "asc" },
-      select: { finalUrl: true, transactions: { orderBy: { position: "desc" }, take: 1, select: { statusCode: true } } },
-    }) : [];
     return {
       site: toSite(record),
       authorization: authorization ? toAuthorization(authorization) : null,
@@ -151,9 +148,7 @@ export class SiteWorkspaceRepository {
             startedAt: latestRun.startedAt,
             finishedAt: latestRun.finishedAt,
             stopReason: latestRun.stopReason,
-            pages: pages.map(({ finalUrl, transactions }) => ({
-              url: finalUrl, statusCode: transactions[0]?.statusCode ?? null,
-            })),
+            reportSaved: latestRun.frozenAt !== null,
             coverage: {
               discovered: latestRun.discoveredCount,
               attempted: latestRun.attemptedCount,
@@ -176,6 +171,39 @@ export class SiteWorkspaceRepository {
           }
         : null,
     };
+  }
+
+  async getCrawlProgress(tenantId: OrganizationId, id: SiteId, runId: string) {
+    const run = await this.prisma.crawlRun.findFirst({
+      where: { id: runId, siteId: id, organizationId: tenantId },
+      select: {
+        status: true, startedAt: true, stopReason: true, discoveredCount: true,
+        attemptedCount: true, collectedCount: true, failedCount: true, unattemptedCount: true,
+      },
+    });
+    if (!run) return null;
+    return {
+      status: run.status, startedAt: run.startedAt?.toISOString() ?? null, stopReason: run.stopReason,
+      coverage: {
+        discovered: run.discoveredCount, attempted: run.attemptedCount, collected: run.collectedCount,
+        failed: run.failedCount, unattempted: run.unattemptedCount,
+      },
+    };
+  }
+
+  async getCrawlPages(tenantId: OrganizationId, id: SiteId, runId: string): Promise<WorkspaceCrawlPage[] | null> {
+    const run = await this.prisma.crawlRun.findFirst({
+      where: { id: runId, siteId: id, organizationId: tenantId, frozenAt: { not: null } },
+      select: {
+        evidencePages: {
+          orderBy: { position: "asc" },
+          select: { finalUrl: true, transactions: { orderBy: { position: "desc" }, take: 1, select: { statusCode: true } } },
+        },
+      },
+    });
+    return run?.evidencePages.map(({ finalUrl, transactions }) => ({
+      url: finalUrl, statusCode: transactions[0]?.statusCode ?? null,
+    })) ?? null;
   }
 
   async authorizeOwnerDeclaration(
