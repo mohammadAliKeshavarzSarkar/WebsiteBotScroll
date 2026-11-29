@@ -29,6 +29,8 @@ export type WorkspaceCrawlError = {
   retryable: boolean;
 };
 
+export type CrawlRateLimitDetails = { request: "page" | "robots"; url: string; receivedAt: string };
+
 export type WorkspaceCrawlRun = {
   id: string;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "PARTIAL" | "FAILED" | "CANCELLED";
@@ -46,6 +48,7 @@ export type WorkspaceCrawlRun = {
   errors: WorkspaceCrawlError[];
   reportSaved?: boolean;
   retryAfterAt?: string;
+  rateLimit?: CrawlRateLimitDetails;
 };
 
 export type WorkspaceCrawlPage = { url: string; statusCode: number | null };
@@ -124,8 +127,17 @@ const reportRelations = {
 } satisfies Prisma.CrawlRunInclude;
 
 function toCrawlReport(run: Prisma.CrawlRunGetPayload<{ include: typeof reportRelations }>): WorkspaceCrawlRun {
-  const frontier = run.frontier;
-  const retryAfterAt = frontier && typeof frontier === "object" && !Array.isArray(frontier) ? frontier.retryAfterAt : null;
+  const frontier = run.frontier && typeof run.frontier === "object" && !Array.isArray(run.frontier) ? run.frontier : null;
+  const retryAfterAt = frontier?.retryAfterAt;
+  const rateLimit = frontier?.rateLimit;
+  let rateLimitDetails: CrawlRateLimitDetails | undefined;
+  if (run.stopReason === "rate_limited" && rateLimit && typeof rateLimit === "object" && !Array.isArray(rateLimit)) {
+    const { request, url, receivedAt } = rateLimit;
+    if ((request === "page" || request === "robots") && typeof url === "string"
+      && typeof receivedAt === "string" && Number.isFinite(Date.parse(receivedAt))) {
+      rateLimitDetails = { request, url, receivedAt };
+    }
+  }
   return {
     id: run.id,
     status: run.status,
@@ -135,6 +147,7 @@ function toCrawlReport(run: Prisma.CrawlRunGetPayload<{ include: typeof reportRe
     stopReason: run.stopReason,
     reportSaved: run.frozenAt !== null,
     ...(run.stopReason === "rate_limited" && typeof retryAfterAt === "string" && Number.isFinite(Date.parse(retryAfterAt)) ? { retryAfterAt } : {}),
+    ...(rateLimitDetails ? { rateLimit: rateLimitDetails } : {}),
     coverage: {
       discovered: run.discoveredCount,
       attempted: run.attemptedCount,

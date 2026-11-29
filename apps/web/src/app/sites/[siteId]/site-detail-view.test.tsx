@@ -77,6 +77,7 @@ describe("owner site detail", () => {
     expect(html).toContain("The website gave no usable retry time.");
     expect(html).toContain("check your hosting or CDN logs");
     expect(html).toContain("00:00:05 UTC");
+    expect(html).not.toContain("429 received");
     expect(html).toContain("avoid repeated retries");
     expect(html).toContain("The page returned HTTP 429. (2 requests)");
     expect(html.match(/The page returned HTTP 429\./g)).toHaveLength(1);
@@ -86,10 +87,15 @@ describe("owner site detail", () => {
     const html = renderToStaticMarkup(<SiteDetailView site={site} authorization={null} latestRun={{
       id: "run-1", status: "PARTIAL", createdAt: new Date(0), startedAt: new Date(0),
       finishedAt: new Date(5000), stopReason: "rate_limited", retryAfterAt: "2030-01-01T00:02:00.000Z",
+      rateLimit: { request: "robots", url: "https://example.com/robots.txt", receivedAt: "2030-01-01T00:00:00.123Z" },
       coverage: { discovered: 2, attempted: 1, collected: 0, failed: 1, unattempted: 1 }, errors: [],
     }} />);
     expect(html).toContain("Website’s suggested retry time");
     expect(html).toMatch(/<time datetime="2030-01-01T00:02:00\.000Z"/i);
+    expect(html).toContain("robots.txt check");
+    expect(html).toContain("https://example.com/robots.txt");
+    expect(html).toContain("429 received");
+    expect(html).toMatch(/<time datetime="2030-01-01T00:00:00\.123Z"/i);
     expect(html).not.toContain("The website gave no usable retry time.");
   });
 

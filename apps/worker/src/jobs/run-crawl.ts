@@ -1,5 +1,6 @@
 import type { DatabaseClient } from "@website-bot-scroll/db";
 import { EvidenceRepository } from "@website-bot-scroll/db/evidence";
+import type { CrawlRateLimitDetails } from "@website-bot-scroll/db/site-workspace";
 import { DefinitionRepository } from "@website-bot-scroll/db/definitions";
 import { ObservationRepository } from "@website-bot-scroll/db/observation-records";
 import { SnapshotRepository } from "@website-bot-scroll/db/export-projections";
@@ -132,7 +133,14 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
     queue.push({ identity, depth });
   };
   const checkpoint = Array.isArray(stored.frontier) ? null
-    : stored.frontier as { pending?: Array<{ url: string; depth: number }>; skipped?: string[]; robotsLimited?: boolean; rateLimited?: boolean; retryAfterAt?: string } | null;
+    : stored.frontier as {
+      pending?: Array<{ url: string; depth: number }>;
+      skipped?: string[];
+      robotsLimited?: boolean;
+      rateLimited?: boolean;
+      retryAfterAt?: string;
+      rateLimit?: CrawlRateLimitDetails;
+    } | null;
   for (const item of checkpoint?.pending ?? seedUrls.map((url) => ({ url, depth: 0 }))) discover(item.url, item.depth);
   const processed = new Set(Array.isArray(stored.processedUrls)
     ? stored.processedUrls.filter((value): value is string => typeof value === "string").map((url) => identify(url).normalizedUrl)
@@ -146,6 +154,12 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   let robotsLimited = checkpoint?.robotsLimited ?? false;
   let rateLimited = checkpoint?.rateLimited ?? false;
   let retryAfterAt = checkpoint?.retryAfterAt;
+  let rateLimit = checkpoint?.rateLimit;
+  const recordRateLimit = (request: CrawlRateLimitDetails["request"], url: URL, receivedAt: Date, retryAfter: string | string[] | undefined) => {
+    rateLimited = true;
+    retryAfterAt = readRetryAfter(retryAfter, receivedAt);
+    rateLimit = { request, url: url.origin + url.pathname, receivedAt: receivedAt.toISOString() };
+  };
   const incompleteLegacyFrontier = !checkpoint && stored.discoveredCount > discovered.size;
   const discoveredCount = () => Math.max(stored.discoveredCount, discovered.size);
   let partial = failed > 0 || robotsLimited || incompleteLegacyFrontier;
@@ -165,8 +179,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       durationController.signal.throwIfAborted();
       const response = await dependencies.transport.request({ url: current, method: "GET", destination, headers: {}, signal: durationController.signal });
       if (response.status === 429) {
-        rateLimited = true;
-        retryAfterAt = readRetryAfter(response.headers["retry-after"], now());
+        recordRateLimit("robots", current, now(), response.headers["retry-after"]);
         response.cancel?.();
         return { status: 429, body: new Uint8Array(), finalUrl: current };
       }
@@ -198,6 +211,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
         pending: queue.map(({ identity, depth }) => ({ url: identity.discoveredUrl, depth })), skipped: [...skipped], robotsLimited,
         ...(rateLimited ? { rateLimited: true } : {}),
         ...(retryAfterAt ? { retryAfterAt } : {}),
+        ...(rateLimit ? { rateLimit } : {}),
       },
       processedUrls: [...processed], discoveredCount: discoveredCount(), attemptedCount: attempted,
       collectedCount, failedCount: failed, unattemptedCount: discoveredCount() - attempted,
@@ -312,9 +326,9 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       }
       if (httpFailure === 429) {
         rateLimited = true;
-        if (lastStatus?.kind === "http_transaction") {
-          const { headers, finishedAt } = lastStatus.transaction;
-          retryAfterAt = readRetryAfter(headers.find(({ name }) => name === "retry-after")?.values, new Date(finishedAt));
+        if (lastStatus?.kind === "http_transaction" && lastStatus.transaction.statusCode === 429) {
+          const { headers, finishedAt, responseUrl } = lastStatus.transaction;
+          recordRateLimit("page", new URL(responseUrl), new Date(finishedAt), headers.find(({ name }) => name === "retry-after")?.values);
         }
       }
       const blockedRedirect = error instanceof RobotsDisallowedError && !rateLimited && !durationLimited;

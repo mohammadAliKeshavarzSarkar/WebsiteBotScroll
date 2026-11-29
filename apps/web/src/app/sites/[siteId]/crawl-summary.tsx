@@ -39,7 +39,7 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
     ...initialRun, ...progress,
     startedAt: progress.startedAt === null ? null : new Date(progress.startedAt),
   } : initialRun;
-  const { coverage, startedAt, finishedAt, errors } = run;
+  const { coverage, startedAt, finishedAt, errors, rateLimit } = run;
   const errorGroups = new Map<string, { message: string; url: string | null; count: number }>();
   for (const { code, message, url } of errors) {
     const key = JSON.stringify([code, message, url]);
@@ -73,12 +73,17 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
     {!saving && run.stopReason === "rate_limited" ? <section className="crawl-rate-limit">
       <h4>Why the crawl stopped</h4>
       <p>A request hit a rate limit set by the website or a service in front of it. A limit can apply to a specific URL, to traffic from a shared IP address, or to the whole site. The response code alone cannot identify which rule was triggered.</p>
+      {rateLimit ? <dl className="scope-list">
+        <div><dt>{rateLimit.request === "robots" ? "robots.txt check" : "Page request"}</dt><dd>{rateLimit.url}</dd></div>
+        <div><dt>429 received</dt><dd><time dateTime={rateLimit.receivedAt}>{diagnosticDate.format(new Date(rateLimit.receivedAt))} UTC</time></dd></div>
+      </dl> : null}
       <h4>What to check next</h4>
       <ul className="error-list">
         <li>{run.retryAfterAt
           ? <>Website’s suggested retry time: <time dateTime={run.retryAfterAt}>{diagnosticDate.format(new Date(run.retryAfterAt))} UTC</time>.</>
           : "The website gave no usable retry time. Wait before starting another crawl and avoid repeated retries."}</li>
-        <li>If you manage the website, check your hosting or CDN logs for HTTP 429 responses{finishedAt
+        <li>If you manage the website, check your hosting or CDN logs for HTTP 429 responses{rateLimit
+          ? " using the request and time above" : finishedAt
           ? <> around <time dateTime={finishedAt.toISOString()}>{diagnosticDate.format(finishedAt)} UTC</time></>
           : " around the time the crawl stopped"}. If someone else manages it, share the crawl time and report with them.</li>
         <li>After waiting, start with a smaller page limit to check a few URLs. Increasing the maximum duration gives the crawl more time to run and does not slow requests down.</li>

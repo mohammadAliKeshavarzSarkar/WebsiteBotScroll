@@ -7,6 +7,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { enqueueCrawl, recoverPendingCrawls, CrawlOverlapError, type QueueProducer } from "@website-bot-scroll/queue/client";
 import { createPrismaClient } from "@website-bot-scroll/db";
 import { EvidenceRepository } from "@website-bot-scroll/db/evidence";
+import { SiteWorkspaceRepository } from "@website-bot-scroll/db/site-workspace";
+import { organizationId as toOrganizationId, siteId as toSiteId } from "@website-bot-scroll/domain/ids";
 import { FilesystemArtifactStore } from "@website-bot-scroll/db/artifacts";
 import { ExportProjectionRepository } from "@website-bot-scroll/db/export-projections";
 import { exportFrozenSnapshot } from "@website-bot-scroll/evidence-producer/export-run";
@@ -214,18 +216,24 @@ describeDatabase("idempotent crawl orchestration", () => {
     const requested: string[] = [];
     const transport = simulateHttp(async (url) => {
       requested.push(url.pathname);
-      return url.pathname === "/"
-        ? { status: 200, html: '<html><a href="/one">One</a><a href="/two">Two</a></html>' }
-        : { status: 429, html: "<html></html>", headers: { "retry-after": "Fri, 01 Jan 2100 00:00:00 GMT" } };
+      if (url.pathname === "/") return { status: 200, html: '<html><a href="/one">One</a><a href="/two">Two</a></html>' };
+      if (url.pathname === "/one") return { status: 302, html: "", headers: { location: "/limited?token=private-value#fragment" } };
+      return { status: 429, html: "<html></html>", headers: { "retry-after": "Fri, 01 Jan 2100 00:00:00 GMT" } };
     });
-    const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport });
-    expect(requested).toEqual(["/", "/one"]);
+    const receivedAt = "2030-01-01T00:00:01.234Z";
+    const result = await executeAuthorizedCrawl(job, {
+      prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport, now: () => new Date(receivedAt),
+    });
+    expect(requested).toEqual(["/", "/one", "/limited"]);
     expect(result).toMatchObject({ status: "PARTIAL", coverage: {
       discovered: 3, attempted: 2, collected: 1, failed: 1, unattempted: 1,
     } });
     expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({
       stopReason: "rate_limited", frozenAt: expect.any(Date),
+      frontier: { rateLimit: { request: "page", url: "https://example.com/limited", receivedAt } },
     });
+    const report = await new SiteWorkspaceRepository(prisma).getCrawlRun(toOrganizationId(organizationId), toSiteId(siteId), job.crawlRunId);
+    expect(report?.rateLimit).toEqual({ request: "page", url: "https://example.com/limited", receivedAt });
     expect(await prisma.evidenceLimitation.findFirst({ where: { crawlRunId: job.crawlRunId, code: "retry_after" } }))
       .toMatchObject({ message: "The website asked you to wait until Fri, 01 Jan 2100 00:00:00 GMT before retrying." });
   });
@@ -246,6 +254,8 @@ describeDatabase("idempotent crawl orchestration", () => {
     expect(result).toMatchObject({ status: "PARTIAL", coverage: { attempted: 0, unattempted: 1 } });
     const stored = await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } });
     expect(stored.stopReason).toBe("rate_limited");
+    const report = await new SiteWorkspaceRepository(prisma).getCrawlRun(toOrganizationId(organizationId), toSiteId(siteId), job.crawlRunId);
+    expect(report?.rateLimit).toEqual({ request: "robots", url: "https://example.com/robots.txt", receivedAt: "2030-01-01T00:00:00.000Z" });
     if (retryAt) expect(stored.frontier).toMatchObject({ retryAfterAt: retryAt });
     else expect(stored.frontier).not.toHaveProperty("retryAfterAt");
   });
