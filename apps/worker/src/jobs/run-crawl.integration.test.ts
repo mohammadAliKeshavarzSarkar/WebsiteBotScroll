@@ -208,6 +208,37 @@ describeDatabase("idempotent crawl orchestration", () => {
     expect(await prisma.platformSnapshot.count({ where: { crawlRunId: job.crawlRunId } })).toBe(1);
   });
 
+  it("stops sending page requests at the first HTTP 429 and retains collected pages", async () => {
+    const job = await createJob("rate-limit-stop");
+    job.limits.maxPages = 3;
+    const requested: string[] = [];
+    const transport = simulateHttp(async (url) => {
+      requested.push(url.pathname);
+      return url.pathname === "/"
+        ? { status: 200, html: '<html><a href="/one">One</a><a href="/two">Two</a></html>' }
+        : { status: 429, html: "<html></html>" };
+    });
+    const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport });
+    expect(requested).toEqual(["/", "/one"]);
+    expect(result).toMatchObject({ status: "PARTIAL", coverage: {
+      discovered: 3, attempted: 2, collected: 1, failed: 1, unattempted: 1,
+    } });
+    expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({
+      stopReason: "rate_limited", frozenAt: expect.any(Date),
+    });
+  });
+
+  it("does not fetch any pages if robots.txt is rate limited", async () => {
+    const job = await createJob("robots-rate-limit");
+    const request: HttpTransport["request"] = vi.fn(async () => ({
+      status: 429, headers: {}, body: { async *[Symbol.asyncIterator]() { yield new Uint8Array(); } },
+    }));
+    const result = await executeAuthorizedCrawl(job, { prisma, evidence: new EvidenceRepository(prisma), resolver: publicResolver, transport: { request } });
+    expect(request).toHaveBeenCalledOnce();
+    expect(result).toMatchObject({ status: "PARTIAL", coverage: { attempted: 0, unattempted: 1 } });
+    expect(await prisma.crawlRun.findUniqueOrThrow({ where: { id: job.crawlRunId } })).toMatchObject({ stopReason: "rate_limited" });
+  });
+
   it("resumes duplicate worker delivery and checkpoints a page once", async () => {
     const crawlRunId = await enqueueCrawl({ organizationId, siteId, ...evidenceControl(), trigger: "MANUAL", idempotencyKey: "retry-1" }, { prisma, producer });
     const job = { organizationId, siteId, crawlRunId, ...evidenceControl(), trigger: "MANUAL" as const, idempotencyKey: "retry-1" };

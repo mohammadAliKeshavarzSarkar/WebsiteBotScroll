@@ -13,6 +13,7 @@ const stopMessages: Record<string, string> = {
   frontier_exhausted: "Finished checking the pages found within this crawl’s scope.",
   page_limit_reached: "Stopped at the configured page limit.",
   duration_limit_reached: "Stopped at the configured time limit.",
+  rate_limited: "The website returned HTTP 429 (Too Many Requests). The crawler stopped sending requests and saved the pages it collected. Wait before starting another crawl.",
   robots_disallowed: "Some pages were skipped because of robots.txt rules.",
   frontier_checkpoint_missing: "Some URLs from the interrupted crawl could not be recovered.",
   worker_error: "The worker could not finish this crawl.",
@@ -36,6 +37,13 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
     startedAt: progress.startedAt === null ? null : new Date(progress.startedAt),
   } : initialRun;
   const { coverage, startedAt, finishedAt, errors } = run;
+  const errorGroups = new Map<string, { message: string; url: string | null; count: number }>();
+  for (const { code, message, url } of errors) {
+    const key = JSON.stringify([code, message, url]);
+    const group = errorGroups.get(key);
+    if (group) group.count += 1;
+    else errorGroups.set(key, { message, url, count: 1 });
+  }
   const duration = startedAt && finishedAt ? formatDuration(finishedAt.getTime() - startedAt.getTime()) : null;
   const queueWait = startedAt ? formatDuration(startedAt.getTime() - run.createdAt.getTime()) : null;
   const saving = run.status === "RUNNING" && run.stopReason !== null;
@@ -68,8 +76,8 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
     {run.reportSaved && coverage.collected > 0 ? <CollectedPages endpoint={endpoint} count={coverage.collected} key={run.id} /> : null}
     {errors.length ? <details className="crawl-result-details" open>
       <summary>Collection errors ({errors.length})</summary>
-      <ul className="error-list">{errors.map((error, index) => <li key={index}>
-        {error.message}{error.url ? <> <span>{error.url}</span></> : null}
+      <ul className="error-list">{Array.from(errorGroups, ([key, error]) => <li key={key}>
+        {error.message}{error.count > 1 ? ` (${error.count} requests)` : ""}{error.url ? <> <span>{error.url}</span></> : null}
       </li>)}</ul>
     </details> : null}
   </>;

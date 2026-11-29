@@ -116,7 +116,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
     queue.push({ identity, depth });
   };
   const checkpoint = Array.isArray(stored.frontier) ? null
-    : stored.frontier as { pending?: Array<{ url: string; depth: number }>; skipped?: string[]; robotsLimited?: boolean } | null;
+    : stored.frontier as { pending?: Array<{ url: string; depth: number }>; skipped?: string[]; robotsLimited?: boolean; rateLimited?: boolean } | null;
   for (const item of checkpoint?.pending ?? seedUrls.map((url) => ({ url, depth: 0 }))) discover(item.url, item.depth);
   const processed = new Set(Array.isArray(stored.processedUrls)
     ? stored.processedUrls.filter((value): value is string => typeof value === "string").map((url) => identify(url).normalizedUrl)
@@ -128,6 +128,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   let collected = stored.collectedCount;
   let failed = stored.failedCount;
   let robotsLimited = checkpoint?.robotsLimited ?? false;
+  let rateLimited = checkpoint?.rateLimited ?? false;
   const incompleteLegacyFrontier = !checkpoint && stored.discoveredCount > discovered.size;
   const discoveredCount = () => Math.max(stored.discoveredCount, discovered.size);
   let partial = failed > 0 || robotsLimited || incompleteLegacyFrontier;
@@ -146,6 +147,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       const destination = await assertAllowedDestination(current, dependencies.resolver);
       durationController.signal.throwIfAborted();
       const response = await dependencies.transport.request({ url: current, method: "GET", destination, headers: {}, signal: durationController.signal });
+      if (response.status === 429) rateLimited = true;
       if (response.status >= 300 && response.status < 400) {
         const location = Array.isArray(response.headers.location) ? response.headers.location[0] : response.headers.location;
         const redirectBody = response.body[Symbol.asyncIterator]();
@@ -166,17 +168,18 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   const saveProgress = (prisma: Pick<DatabaseClient, "crawlRun">, collectedCount = collected) => prisma.crawlRun.update({
     where: { id: job.crawlRunId, status: "RUNNING" },
     data: {
-      frontier: { pending: queue.map(({ identity, depth }) => ({ url: identity.discoveredUrl, depth })), skipped: [...skipped], robotsLimited },
+      frontier: { pending: queue.map(({ identity, depth }) => ({ url: identity.discoveredUrl, depth })), skipped: [...skipped], robotsLimited, ...(rateLimited ? { rateLimited: true } : {}) },
       processedUrls: [...processed], discoveredCount: discoveredCount(), attemptedCount: attempted,
       collectedCount, failedCount: failed, unattemptedCount: discoveredCount() - attempted,
     },
   });
 
   try {
-  const robots = !expired() && queue.some(({ identity }) => !processed.has(identity.normalizedUrl) && !skipped.has(identity.normalizedUrl))
+  const robots = !rateLimited && !expired() && queue.some(({ identity }) => !processed.has(identity.normalizedUrl) && !skipped.has(identity.normalizedUrl))
     ? await measure("robotsMs", () => loadRobots(registeredOrigin, fetcher, { cache: false, now: () => now().getTime() }))
     : null;
-  while (queue.length > 0 && attempted < job.limits.maxPages) {
+  if (rateLimited && !checkpoint?.rateLimited) await saveProgress(dependencies.prisma);
+  while (!rateLimited && queue.length > 0 && attempted < job.limits.maxPages) {
     const next = queue.shift()!;
     const { identity } = next;
     const url = identity.normalizedUrl;
@@ -274,6 +277,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
       if (stage === "http_fetch" && lastStatus?.kind === "http_transaction" && lastStatus.transaction.statusCode >= 400) {
         httpFailure ??= lastStatus.transaction.statusCode;
       }
+      if (httpFailure === 429) rateLimited = true;
       await measure("evidenceWriteMs", () => dependencies.prisma.$transaction(async (transaction) => {
         const evidence = new EvidenceRepository(transaction as unknown as DatabaseClient);
         await evidence.appendError(job.organizationId, job.crawlRunId, {
@@ -292,7 +296,14 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
   } finally { clearTimeout(durationTimer); }
 
   const unattempted = discoveredCount() - attempted;
-  const pageLimited = queue.length > 0 && attempted >= job.limits.maxPages;
+  const pageLimited = !rateLimited && queue.length > 0 && attempted >= job.limits.maxPages;
+  if (rateLimited) {
+    partial = true;
+    await dependencies.evidence.appendLimitation(job.organizationId, job.crawlRunId, {
+      id: createEvidenceId("limitation", [job.crawlRunId, "rate_limited"]),
+      code: "rate_limited", message: "Collection stopped because the website returned HTTP 429 (Too Many Requests).",
+    });
+  }
   if (pageLimited) {
     partial = true;
     await dependencies.evidence.appendLimitation(job.organizationId, job.crawlRunId, {
@@ -311,7 +322,7 @@ export async function executeAuthorizedCrawl(rawJob: RunCrawlJob, dependencies: 
     });
   }
   const coverage = { discovered: discoveredCount(), attempted, collected, failed, unattempted };
-  await dependencies.evidence.updateCoverage(job.organizationId, job.crawlRunId, { ...coverage, stopReason: durationLimited ? "duration_limit_reached" : pageLimited ? "page_limit_reached" : incompleteLegacyFrontier ? "frontier_checkpoint_missing" : robotsLimited ? "robots_disallowed" : "frontier_exhausted" });
+  await dependencies.evidence.updateCoverage(job.organizationId, job.crawlRunId, { ...coverage, stopReason: rateLimited ? "rate_limited" : durationLimited ? "duration_limit_reached" : pageLimited ? "page_limit_reached" : incompleteLegacyFrontier ? "frontier_checkpoint_missing" : robotsLimited ? "robots_disallowed" : "frontier_exhausted" });
   const status = partial ? "PARTIAL" : "COMPLETED";
   const snapshots = new SnapshotRepository(dependencies.prisma);
   await measure("finalizationMs", () => snapshots.finalizePlatformCrawl(job.organizationId, job.crawlRunId, status));

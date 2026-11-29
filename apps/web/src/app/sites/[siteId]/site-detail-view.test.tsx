@@ -61,6 +61,19 @@ describe("owner site detail", () => {
     expect(html).not.toContain("Crawl complete");
   });
 
+  it("explains rate limiting and groups repeated failures", () => {
+    const error = { code: "http_429", message: "The page returned HTTP 429.", url: null, retryable: true };
+    const html = renderToStaticMarkup(<SiteDetailView site={site} authorization={null} latestRun={{
+      id: "run-1", status: "PARTIAL", createdAt: new Date(0), startedAt: new Date(0),
+      finishedAt: new Date(5000), stopReason: "rate_limited",
+      coverage: { discovered: 4, attempted: 3, collected: 1, failed: 2, unattempted: 1 },
+      errors: [error, error],
+    }} />);
+    expect(html).toContain("The crawler stopped sending requests");
+    expect(html).toContain("The page returned HTTP 429. (2 requests)");
+    expect(html.match(/The page returned HTTP 429\./g)).toHaveLength(1);
+  });
+
   it("marks active runs for safe refresh and disables overlapping starts", () => {
     const html = renderToStaticMarkup(<SiteDetailView site={site} authorization={{ id: "auth-1", description: "Owner-declared crawl authorization", scope: { seed_urls: ["https://example.com/"], allowed_hosts: ["example.com"], include_patterns: [], exclude_patterns: [] }, createdAt: new Date("2026-11-24T09:00:00Z") }} latestRun={{ id: "run-1", status: "RUNNING", createdAt: new Date(), startedAt: new Date(), finishedAt: null, stopReason: null, coverage: { discovered: 1, attempted: 0, collected: 0, failed: 0, unattempted: 1 }, errors: [] }} />);
     expect(html).toContain('data-active-run="true"');
