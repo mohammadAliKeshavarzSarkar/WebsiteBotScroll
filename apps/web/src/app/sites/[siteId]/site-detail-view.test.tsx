@@ -26,6 +26,7 @@ describe("owner site detail", () => {
     expect(html).toContain('value="25"');
     expect(html).toContain('name="maxDepth"');
     expect(html).toContain('name="maxDurationSeconds"');
+    expect(html).toContain("Maximum duration limits total crawl time.");
     expect(html).toContain("Crawl failed");
     expect(html).toContain("<dt>Pages collected</dt><dd>1</dd>");
     expect(html).toContain("The page could not be collected.");
@@ -40,6 +41,7 @@ describe("owner site detail", () => {
       reportSaved: true, errors: [],
     }} />);
     expect(html).toContain("Crawl complete");
+    expect(html).not.toContain("Why the crawl stopped");
     expect(html).toContain("Processing time: 4 seconds");
     expect(html).toContain("Queue wait: Under 1 second");
     expect(html).toContain("Finished checking the pages found");
@@ -70,7 +72,12 @@ describe("owner site detail", () => {
       errors: [error, error],
     }} />);
     expect(html).toContain("The crawler stopped sending requests");
-    expect(html).toContain("Wait before starting another crawl");
+    expect(html).toContain("Why the crawl stopped");
+    expect(html).toContain("The response code alone cannot identify which rule was triggered.");
+    expect(html).toContain("The website gave no usable retry time.");
+    expect(html).toContain("check your hosting or CDN logs");
+    expect(html).toContain("00:00:05 UTC");
+    expect(html).toContain("avoid repeated retries");
     expect(html).toContain("The page returned HTTP 429. (2 requests)");
     expect(html.match(/The page returned HTTP 429\./g)).toHaveLength(1);
   });
@@ -83,7 +90,7 @@ describe("owner site detail", () => {
     }} />);
     expect(html).toContain("Website’s suggested retry time");
     expect(html).toMatch(/<time datetime="2030-01-01T00:02:00\.000Z"/i);
-    expect(html).not.toContain("Wait before starting another crawl");
+    expect(html).not.toContain("The website gave no usable retry time.");
   });
 
   it("marks active runs for safe refresh and disables overlapping starts", () => {

@@ -16,6 +16,7 @@ const stopMessages: Record<string, string> = {
 };
 
 const completionDate = new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short", timeZone: "UTC" });
+const diagnosticDate = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "medium", timeZone: "UTC" });
 const coverageAdvice: Record<string, string> = {
   page_limit_reached: "To check more of these URLs, use a higher page limit on a future crawl.",
   duration_limit_reached: "To give a future crawl more time, increase the duration limit.",
@@ -63,15 +64,26 @@ export function CrawlSummary({ initialRun, siteId }: { initialRun: WorkspaceCraw
       <h3><span className="crawl-outcome-dot" aria-hidden="true" />{saving ? "Saving results" : crawlStatusLabels[run.status]}</h3>
       {saving ? <p>Page collection has ended. The worker is saving the crawl report.</p>
         : reason || run.status === "PENDING" ? <p>{reason ?? "Waiting for a crawl worker. The time limit starts when the crawl begins."}</p> : null}
-      {!saving && run.stopReason === "rate_limited" ? <p>{run.retryAfterAt
-        ? <>Website’s suggested retry time: <time dateTime={run.retryAfterAt}>{completionDate.format(new Date(run.retryAfterAt))} UTC</time>.</>
-        : "Wait before starting another crawl."}</p> : null}
       {finishedAt || queueWait ? <div className="crawl-run-meta">
         {finishedAt ? <time dateTime={finishedAt.toISOString()}>{completionDate.format(finishedAt)} UTC</time> : null}
         {queueWait ? <span>Queue wait: {queueWait}</span> : null}
         {duration ? <span>Processing time: {duration}</span> : null}
       </div> : null}
     </div>
+    {!saving && run.stopReason === "rate_limited" ? <section className="crawl-rate-limit">
+      <h4>Why the crawl stopped</h4>
+      <p>A request hit a rate limit set by the website or a service in front of it. A limit can apply to a specific URL, to traffic from a shared IP address, or to the whole site. The response code alone cannot identify which rule was triggered.</p>
+      <h4>What to check next</h4>
+      <ul className="error-list">
+        <li>{run.retryAfterAt
+          ? <>Website’s suggested retry time: <time dateTime={run.retryAfterAt}>{diagnosticDate.format(new Date(run.retryAfterAt))} UTC</time>.</>
+          : "The website gave no usable retry time. Wait before starting another crawl and avoid repeated retries."}</li>
+        <li>If you manage the website, check your hosting or CDN logs for HTTP 429 responses{finishedAt
+          ? <> around <time dateTime={finishedAt.toISOString()}>{diagnosticDate.format(finishedAt)} UTC</time></>
+          : " around the time the crawl stopped"}. If someone else manages it, share the crawl time and report with them.</li>
+        <li>After waiting, start with a smaller page limit to check a few URLs. Increasing the maximum duration gives the crawl more time to run and does not slow requests down.</li>
+      </ul>
+    </section> : null}
     {coverage.discovered > 0 ? <div className="crawl-coverage">
       <div><strong>Collection coverage</strong><span>{coverage.collected} of {coverage.discovered} pages collected</span></div>
       <meter min={0} max={coverage.discovered} value={coverage.collected} aria-label="Collection coverage" />

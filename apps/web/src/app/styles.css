@@ -173,6 +173,11 @@ h3 { margin-bottom: .75rem; font-size: 1.25rem; letter-spacing: -.025em; }
 .crawl-outcome h3 { display: flex; align-items: baseline; gap: .55rem; margin: 0; color: var(--outcome); }
 .crawl-outcome-dot { flex: none; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 .crawl-outcome p { margin: .45rem 0 0; line-height: 1.45; }
+.crawl-rate-limit { margin-top: .75rem; border: 1px solid var(--line); border-inline-start: 3px solid var(--amber); border-radius: .65rem; padding: 1rem; background: var(--panel); }
+.crawl-rate-limit h4 { margin: 0; }
+.crawl-rate-limit h4:not(:first-child) { margin-top: .85rem; }
+.crawl-rate-limit p { margin: .35rem 0 0; line-height: 1.45; }
+.crawl-rate-limit .error-list { margin-bottom: 0; }
 .crawl-run-meta { display: flex; flex-wrap: wrap; gap: .35rem 1rem; margin-top: .65rem; color: var(--muted); font-size: .8rem; }
 .crawl-coverage { margin-top: 1.1rem; }
 .crawl-coverage > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; font-size: .86rem; }
